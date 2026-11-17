@@ -233,6 +233,27 @@ static inline int ov_start_nav(int cur, int dir, int missing) {
     int i = 0; while (i < 6 && ov_start_order(i, missing) != cur) i++;
     return ov_start_order((i + (dir > 0 ? 1 : 5)) % 6, missing);
 }
+// The folder browser's rows on the sheet's grid: a title, the path, "up one folder", six entries (a page) and the action row. It serves the
+// start screen's four path rows: choosing a RomFS location, a save folder, an export folder or an import source.
+#define OV_BROW_UP 2        // the row above the entries: one folder up
+#define OV_BROW_FIRST 3
+#define OV_BROW_PER 6
+#define OV_BROW_ACTION (OV_BROW_FIRST + OV_BROW_PER)
+#define OV_BROW_ROWS (OV_BROW_ACTION + 1)
+enum { OVB_TITLE, OVB_CRUMB, OVB_UP, OVB_ENTRY, OVB_ACTION };
+typedef struct { char left[220], right[48]; int style, sel, ok, dir; } ov_brow;
+static const ov_span OV_BROW_SPANS[OV_BROW_ROWS] = {{0, 1.0f}, {1.0f, 0.8f}, {1.8f, 1.0f}, {2.8f, 0.9f}, {3.7f, 0.9f}, {4.6f, 0.9f},
+                                                    {5.5f, 0.9f}, {6.4f, 0.9f}, {7.3f, 0.9f}, {8.2f, 1.2f}};
+int dm_browse_rows(ov_brow rows[OV_BROW_ROWS]);   // front_android.c: 0 when the browser is not open
+static inline void ov_brow_rowrect(const float p[4], int row, float r[4]) { ov_sheet_span(p, OV_BROW_SPANS[row], r); }
+static inline int ov_brow_row_at(float x, float y, float W, float H) {   // the row under (x, y), -1 the sheet elsewhere, -2 outside it
+    float p[4]; ov_menu_rect(W, H, p);
+    if (x < p[0] || x >= p[0] + p[2] || y < p[1] || y >= p[1] + p[3]) return -2;
+    for (int i = 0; i < OV_BROW_ROWS; i++) if (ov_sheet_span_at(p, OV_BROW_SPANS[i], x, y)) return i;
+    return -1;
+}
+#define BROWSE_ST 0x20000000   // bit 29 of dm_menu_state: the browser's panel instead of the menu's
+
 // What the start screen shows (front_android.c fills it once, when the screen opens; the panel reads a copy under the lock)
 typedef struct { char name[64], version[32], romfs[600], save[600], notice[160]; int romfs_ok, access_ok, container, filled; } ov_start_info;
 int dm_start_info(ov_start_info *out);

@@ -508,6 +508,48 @@ static void start_panel(const ov_canvas *cv, int st) {
     const char *hint = missing ? "A  Retry      B  Back" : "A  Start      B  Back";
     cv_text(cv, r[0] + (r[2] - cv_text_w(hint, (int)lroundf(r[3] * 0.22f))) / 2, r[1] + r[3] / 2, hint, (int)lroundf(r[3] * 0.22f), UI_ON_VARIANT);
 }
+// The folder browser (overlay_layout.h OVB_*): the path's tail, one row per folder (a tick where the action needs no copy), the entry up
+// one folder, and the action row, whose filled button says what it will do.
+static void browse_panel(const ov_canvas *cv, int st) {
+    (void)st;
+    ov_brow rows[OV_BROW_ROWS]; if (!dm_browse_rows(rows)) return;
+    float W = (float)cv->w, H = (float)cv->h, p[4] = {0, 0, W, H}, r[4];
+    cv_rrect(cv, 1, 1, W - 1, H - 1, H * 0.05f, UI_SURFACE);
+    ov_brow_rowrect(p, 0, r);
+    cv_text(cv, r[0], r[1] + r[3] / 2, rows[0].left, (int)lroundf(r[3] * 0.34f), UI_ON);
+    ov_brow_rowrect(p, 1, r);
+    {   // the folder: its tail, the leading parts dropped, and the page
+        int cap = (int)lroundf(r[3] * 0.42f);
+        const char *s = rows[1].left;
+        float room = r[2] - (rows[1].right[0] ? cv_text_w(rows[1].right, cap) + r[3] * 0.3f : 0);
+        while (*s && cv_text_w(s, cap) + cv_text_w("...", cap) > room) s++;
+        if (s > rows[1].left) { cv_text(cv, r[0], r[1] + r[3] / 2, "...", cap, UI_ON_VARIANT); cv_text(cv, r[0] + cv_text_w("...", cap), r[1] + r[3] / 2, s, cap, UI_ON_VARIANT); }
+        else cv_text(cv, r[0], r[1] + r[3] / 2, s, cap, UI_ON_VARIANT);
+        if (rows[1].right[0]) cv_text(cv, r[0] + r[2] - cv_text_w(rows[1].right, cap), r[1] + r[3] / 2, rows[1].right, cap, UI_ON_VARIANT);
+    }
+    ov_brow_rowrect(p, OV_BROW_UP, r);
+    if (rows[OV_BROW_UP].sel) {
+        cv_rrect(cv, r[0] + 1, r[1] + 1, r[0] + r[2] - 1, r[1] + r[3] - 1, r[3] * 0.16f, UI_STATE);
+        cv_rring(cv, r[0] + 1, r[1] + 1, r[0] + r[2] - 1, r[1] + r[3] - 1, r[3] * 0.16f, fmaxf(1.0f, r[3] * 0.03f), UI_ACCENT);
+    }
+    ui_icon(cv, UI_ICON_UP, r[0] + r[3] * 0.35f, r[1] + r[3] / 2, r[3] * 0.42f, UI_ON);
+    cv_text(cv, r[0] + r[3] * 0.8f, r[1] + r[3] / 2, rows[OV_BROW_UP].left, (int)lroundf(r[3] * 0.26f), UI_ON);
+    for (int k = 0; k < OV_BROW_PER; k++) {
+        ov_brow *b = &rows[OV_BROW_FIRST + k]; if (!b->style) continue;
+        ov_brow_rowrect(p, OV_BROW_FIRST + k, r);
+        ui_row(cv, r, b->dir ? UI_ICON_FOLDER : UI_ICON_PLAY, b->left, NULL, b->ok ? UI_TRAIL_CHECK : UI_TRAIL_NONE, 0, b->sel);
+    }
+    ov_brow_rowrect(p, OV_BROW_ACTION, r);
+    {   // "Type a path" on the left, the action on the right
+        float bw = r[2] * 0.40f, gap = r[3] * 0.2f, bh = r[3] * 0.84f, by = r[1] + r[3] * 0.08f;
+        float b1[4] = {r[0], by, bw, bh}, b2[4] = {r[0] + bw + gap, by, r[2] - bw - gap, bh};
+        cv_rrect(cv, b1[0] + 1, b1[1] + 1, b1[0] + b1[2] - 1, b1[1] + b1[3] - 1, bh / 2, UI_CONTAINER);
+        int cap = (int)lroundf(bh * 0.34f);
+        cv_text(cv, b1[0] + (bw - cv_text_w(rows[OV_BROW_ACTION].right, cap)) / 2, b1[1] + bh / 2, rows[OV_BROW_ACTION].right, cap, UI_ON_VARIANT);
+        ui_primary_button(cv, b2, rows[OV_BROW_ACTION].left, 1, rows[OV_BROW_ACTION].sel);
+    }
+}
+
 // The kit's own panel: every widget of ui_widgets.h at once, for a screenshot that checks the look (DM_UI_KIT=1 in env.txt). Not a screen.
 static void ui_kit_panel(const ov_canvas *cv) {
     float W = (float)cv->w, H = (float)cv->h, rh = H / 10.0f, x = W * 0.08f, w = W * 0.84f, y = H * 0.04f;
@@ -533,6 +575,7 @@ static void ov_panel(int st) {   // the pause menu, the text entry or the layout
     for (uint32_t y = 0; y < g_ov.ph; y++) memset(g_ov.px + 4 * ((size_t)(cv.y0 + y) * g_ov.w), 0, (size_t)g_ov.pw * 4);
     if (getenv("DM_UI_KIT")) { ui_kit_panel(&cv); return; }   // a diagnostic panel: the widgets themselves, for a screenshot
     if (st >> 16 & 1) ov_text_panel(&cv);   // a text entry is open (dm_menu_state)
+    else if (st & BROWSE_ST) browse_panel(&cv, st);   // the folder browser
     else if (st & OVE_ST) ov_edit_panel(&cv, st, (float)g_sext.width, (float)g_sext.height);
     else if (st & OVS_ST) ov_save_panel(&cv, st);
     else if (st & START_ST) start_panel(&cv, st);
