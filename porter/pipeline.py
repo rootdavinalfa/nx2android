@@ -17,6 +17,17 @@ PY = sys.executable
 UI_FONT = DM / 'third_party/fusion-pixel-font/fusion-pixel-12px-proportional-zh_tw.nxpf'
 
 
+def ui_assets(aw, name, version):
+    """The front end's own assets (dm/android/gfx_vk_present.c draws them on the start screen): assets/ui/info.txt is the game's name and version,
+    assets/ui/icon.png the launcher icon when the port made one. Written into the port's working folder, then packed by mkapk.py --asset"""
+    d = aw / 'ui'; d.mkdir(parents=True, exist_ok=True)
+    (d / 'info.txt').write_text(f'name={name}\nversion={version}\n', encoding='utf-8')
+    args = ['--asset', f'ui/info.txt={d / "info.txt"}']
+    icon = aw / 'icon.png'
+    if icon.is_file(): args += ['--asset', f'ui/icon.png={icon}']
+    return args
+
+
 def ui_font_assets():   # {name under assets/: file}: the overlay's font and its license files (Port.ui_font; porter host puts them in an APK ported before them)
     d = UI_FONT.parent
     return {'font/ui.bin': UI_FONT, **{f'font/{f.relative_to(d).as_posix()}': f for f in sorted(p for p in d.rglob('*.txt'))}}
@@ -780,7 +791,7 @@ class Port:
             say(f'--vulkan-driver: {self.o.vulkan_driver.name} is packed as {driver.name} (Android extracts only lib*.so libraries)')
         nsp.run([PY, DM / 'android/apk/mkapk.py', self.so, self.apk_path, paths.signing_key(), '--package', self.package, '--label', self.app_name, '--lib', 'dmhost',
                  '--version-code', str(code), '--version-name', self.display]
-                + (['--landscape'] if self.ap.landscape else []) + icon + self.theme() + self.ui_font() + external + ([] if self.o.debug else ['--release'])
+                + (['--landscape'] if self.ap.landscape else []) + icon + self.theme() + self.ui_font() + ui_assets(self.aw, self.app_name, self.display) + external + ([] if self.o.debug else ['--release'])
                 + (['--game-mode-performance'] if getattr(self, 'gl', None) is False else [])   # only NVN implements the mode's pacing policy; GL keeps OEM interventions
                 + [a for f in ([driver] + [self.so.parent / n for n in ADRENOTOOLS_LIBS] if driver else []) for a in ('--extra-so', str(f))],
                 self.logs / 'android_apk.log', env=self.env)
