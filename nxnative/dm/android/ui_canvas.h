@@ -15,6 +15,7 @@ void cv_blend(const ov_canvas *cv, int x, int y, const uint8_t c[4], float cov);
 void cv_rrect(const ov_canvas *cv, float x0, float y0, float x1, float y1, float rad, const uint8_t c[4]);
 void cv_disc(const ov_canvas *cv, float cx, float cy, float r, const uint8_t c[4]);
 void cv_ring(const ov_canvas *cv, float cx, float cy, float r, float t, const uint8_t c[4]);
+void cv_rring(const ov_canvas *cv, float x0, float y0, float x1, float y1, float rad, float t, const uint8_t c[4]);   // a rounded rectangle's outline
 float cv_text_w(const char *s, int cap_px);   // the string's width, cap_px being a capital letter's height in pixels
 void cv_text(const ov_canvas *cv, float x, float cy, const char *s, int cap_px, const uint8_t c[4]);   // x: the left edge, cy: the text's middle
 void cv_pf_text(const ov_canvas *cv, float x, float cy, const char *s, int scale, const uint8_t c[4]);   // the font pack at an integer scale (the frame-rate counter's strip)

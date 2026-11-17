@@ -183,13 +183,15 @@ int dm_save_note(char *out, int cap);   // front_android.c: the outcome (OVX_*) 
 // display have always called, so the geometry has exactly one source.
 static inline float ov_menu_scale(void) { return ov_sheet_scale(dm_overlay_scale()); }
 static inline void ov_menu_rect(float W, float H, float r[4]) { ov_sheet_rect(W, H, dm_overlay_scale(), r); }   // x, y, width, height in window pixels
+#define OV_MENU_TITLE 0.16f   // the band above the first row: the panel's title (gfx_vk_present.c ov_menu_panel)
+#define OV_MENU_ROWU 0.10f    // a menu row's height, in grid units: eight of them and the title band fit the sheet's ten
 static inline void ov_menu_rowrect(const float p[4], int row, float r[4]) {   // row's rectangle in the panel p
-    ov_sheet_span(p, (ov_span){row * OV_SHEET_ROW, OV_SHEET_ROW}, r);
+    ov_sheet_span(p, (ov_span){OV_MENU_TITLE + row * OV_MENU_ROWU, OV_MENU_ROWU}, r);
 }
 static inline int ov_menu_row_at(float x, float y, float W, float H) {   // the row under (x, y): 0..OVM_ROWS-1, -1 the panel elsewhere, -2 outside it
     float r[4]; ov_menu_rect(W, H, r);
     if (x < r[0] || x >= r[0] + r[2] || y < r[1] || y >= r[1] + r[3]) return -2;
-    for (int i = 0; i < OVM_ROWS; i++) if (ov_sheet_span_at(r, (ov_span){i * OV_SHEET_ROW, OV_SHEET_ROW}, x, y)) return i;
+    for (int i = 0; i < OVM_ROWS; i++) if (ov_sheet_span_at(r, (ov_span){OV_MENU_TITLE + i * OV_MENU_ROWU, OV_MENU_ROWU}, x, y)) return i;
     return -1;
 }
 static inline int ov_menu_tab_at(float x, const float p[4]) { float r[4]; ov_menu_rowrect(p, 0, r); int t = (int)((x - r[0]) / (r[2] / OVM_TABS)); return t < 0 ? 0 : t >= OVM_TABS ? OVM_TABS - 1 : t; }

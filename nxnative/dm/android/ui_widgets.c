@@ -139,7 +139,10 @@ static void row_trailing(const ov_canvas *cv, const float r[4], int trail, int o
 
 void ui_row(const ov_canvas *cv, const float r[4], int icon, const char *label, const char *value, int trail, int trail_on, int sel) {
     float rh = r[3], pad = rh * 0.35f, cy = r[1] + rh / 2, x0 = r[0] + pad, two = value && *value && trail != UI_TRAIL_TEXT;
-    if (sel) cv_rrect(cv, r[0] + 1, r[1] + 1, r[0] + r[2] - 1, r[1] + r[3] - 1, rh * 0.16f, UI_STATE);
+    if (sel) {
+        cv_rrect(cv, r[0] + 1, r[1] + 1, r[0] + r[2] - 1, r[1] + r[3] - 1, rh * 0.16f, UI_STATE);
+        cv_rring(cv, r[0] + 1, r[1] + 1, r[0] + r[2] - 1, r[1] + r[3] - 1, rh * 0.16f, fmaxf(1.0f, rh * 0.03f), UI_ACCENT);
+    }
     if (icon != UI_ICON_NONE) { ui_icon(cv, icon, x0 + rh * 0.18f, cy, rh * 0.36f, sel ? UI_ON : UI_ON_VARIANT); x0 += rh * 0.62f; }
     float room = r[0] + r[2] - rh * 0.3f - x0 - (trail == UI_TRAIL_NONE ? 0 : rh * 1.05f);
     if (room < rh * 0.5f) room = rh * 0.5f;
