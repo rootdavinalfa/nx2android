@@ -14,7 +14,9 @@ void cv_blend(const ov_canvas *cv, int x, int y, const uint8_t c[4], float cov) 
 }
 
 void cv_rrect(const ov_canvas *cv, float x0, float y0, float x1, float y1, float rad, const uint8_t c[4]) {   // a filled rounded rectangle
-    float cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, hx = (x1 - x0) / 2 - rad, hy = (y1 - y0) / 2 - rad;
+    float cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, hw = fabsf(x1 - x0) / 2, hh = fabsf(y1 - y0) / 2;
+    if (rad > hw) rad = hw; if (rad > hh) rad = hh;   // a radius past half the shorter side has no shape to describe and bleeds outside the box
+    float hx = hw - rad, hy = hh - rad;
     for (int y = (int)y0 - 1; y <= (int)y1 + 1; y++) for (int x = (int)x0 - 1; x <= (int)x1 + 1; x++) {
         float qx = fabsf(x + 0.5f - cx) - hx, qy = fabsf(y + 0.5f - cy) - hy, ox = qx > 0 ? qx : 0, oy = qy > 0 ? qy : 0;
         float d = sqrtf(ox * ox + oy * oy) + fminf(fmaxf(qx, qy), 0) - rad;

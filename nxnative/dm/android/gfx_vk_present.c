@@ -11,6 +11,8 @@
 #include "overlay_layout.h"
 #include "pixel_font.h"
 #include "ui_canvas.h"
+#include "ui_widgets.h"
+#include <stdlib.h>
 #include "overlay_vert.spv.h"
 #include "overlay_frag.spv.h"
 #include "rot_vert.spv.h"
@@ -480,9 +482,30 @@ static void start_panel(const ov_canvas *cv, int st) {
         cv_text(cv, r[0] + rh * 0.15f, cy, "RomFS not found: copy/push it first", is, C_ACCENT);
     }
 }
+// The kit's own panel: every widget of ui_widgets.h at once, for a screenshot that checks the look (DM_UI_KIT=1 in env.txt). Not a screen.
+static void ui_kit_panel(const ov_canvas *cv) {
+    float W = (float)cv->w, H = (float)cv->h, rh = H / 10.0f, x = W * 0.08f, w = W * 0.84f, y = H * 0.04f;
+    ui_shadow(cv, x - W * 0.02f, y - H * 0.015f, x + w + W * 0.02f, H * 0.96f, H * 0.05f);
+    cv_rrect(cv, x - W * 0.02f, y - H * 0.015f, x + w + W * 0.02f, H * 0.96f, H * 0.05f, UI_SURFACE);
+    float r[4] = {x, y, w, rh};
+    ui_row(cv, r, UI_ICON_FOLDER, "ROM data location", "/sdcard/Games/smo", UI_TRAIL_CHEVRON, 0, 0); y += rh;
+    r[1] = y; ui_row(cv, r, UI_ICON_SAVE, "Don't show this screen", NULL, UI_TRAIL_SWITCH, 1, 1); y += rh;
+    r[1] = y; ui_row(cv, r, UI_ICON_PLAY, "Export save", "1120-143502", UI_TRAIL_TEXT, 0, 0); y += rh;
+    r[1] = y; ui_row(cv, r, UI_ICON_NONE, "Show gamepad", NULL, UI_TRAIL_SWITCH, 0, 0); y += rh * 1.15f;
+    r[1] = y; r[3] = rh * 0.85f; ui_primary_button(cv, r, "Start game", 1, 0); y += rh;
+    r[1] = y; r[3] = rh * 0.85f; ui_primary_button(cv, r, "Retry (RomFS not found)", 0, 1); y += rh * 1.15f;
+    float ch = rh * 0.62f; ui_chip(cv, x, y + ch / 2, ch, "RomFS", UI_OK);
+    ui_chip(cv, x + ui_chip_w("RomFS", ch) + rh * 0.2f, y + ch / 2, ch, "Missing", UI_WARN);
+    ui_chip(cv, x + ui_chip_w("RomFS", ch) + ui_chip_w("Missing", ch) + rh * 0.4f, y + ch / 2, ch, "Save", UI_NONE);
+    y += rh * 1.1f;
+    for (int k = UI_ICON_FOLDER; k <= UI_ICON_DISPLAY; k++) ui_icon(cv, k, x + (k - 1) * rh * 0.8f, y + rh * 0.35f, rh * 0.45f, UI_ON);
+    ui_section_label(cv, x, y + rh * 0.85f, (int)lroundf(rh * 0.16f), "SECTION LABEL - TITLE - BODY - LABEL");
+}
+
 static void ov_panel(int st) {   // the pause menu, the text entry or the layout editor, for menu state st (dm_menu_state), into the panel's rows of the upload buffer
     ov_canvas cv = {g_ov.px, g_ov.w, 0, g_ov.h + g_ov.sh, g_ov.pw, g_ov.ph};
     for (uint32_t y = 0; y < g_ov.ph; y++) memset(g_ov.px + 4 * ((size_t)(cv.y0 + y) * g_ov.w), 0, (size_t)g_ov.pw * 4);
+    if (getenv("DM_UI_KIT")) { ui_kit_panel(&cv); return; }   // a diagnostic panel: the widgets themselves, for a screenshot
     if (st >> 16 & 1) ov_text_panel(&cv);   // a text entry is open (dm_menu_state)
     else if (st & OVE_ST) ov_edit_panel(&cv, st, (float)g_sext.width, (float)g_sext.height);
     else if (st & OVS_ST) ov_save_panel(&cv, st);
