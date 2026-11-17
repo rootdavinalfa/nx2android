@@ -449,17 +449,20 @@ static void ov_save_panel(const ov_canvas *cv, int st) {
     for (int k = 0; k <= OVS_BACK; k++) size[k] = k == OVS_NOTE ? (int)fmaxf(1, roundf(is0 * 0.8f)) : is0;
     for (int row = 0; row < OVM_ROWS; row++) { const ov_srow *q = &rows[row]; int *s = &size[q->style];
         while (*s > 1 && cv_text_w(q->left, *s) + (q->right[0] ? gap + cv_text_w(q->right, *s) : 0) > room) --*s; }
-    cv_rrect(cv, 0, 0, p[2], p[3], rh * 0.18f, C_BG);
+    cv_rrect(cv, 1, 1, p[2] - 1, p[3] - 1, p[3] * 0.05f, UI_SURFACE);
     for (int row = 0; row < OVM_ROWS; row++) {
         const ov_srow *q = &rows[row]; ov_menu_rowrect(p, row, r); float cy = r[1] + rh / 2, x0 = r[0] + rh * 0.15f, x1 = r[0] + rw - rh * 0.15f;
         if (q->style == OVS_EMPTY) continue;
         int is = size[q->style];
-        if (row == sel) cv_rrect(cv, r[0], r[1] + rh * 0.08f, r[0] + rw, r[1] + rh * 0.92f, rh * 0.14f, C_HI);
-        if (q->style == OVS_BACK) { cv_rrect(cv, r[0], r[1], r[0] + rw, r[1] + 1, 0.5f, C_LINE); cv_text(cv, r[0] + (rw - cv_text_w(q->left, is)) / 2, cy, q->left, is, C_ACCENT); continue; }
-        if (q->style == OVS_BUTTON) { float bw = fminf(rw, cv_text_w(q->left, is) + 4 * gap), b[4] = {r[0] + (rw - bw) / 2, cy - rh * 0.34f, bw, rh * 0.68f}; cv_button(cv, b, q->left, 1, row == sel); continue; }
-        cv_text(cv, x0, cy, q->left, is, q->style == OVS_TITLE || row == sel ? C_WHITE : C_DIM);
-        if (q->right[0]) cv_text(cv, x1 - cv_text_w(q->right, is), cy, q->right, is, C_DIM);
-        if (q->style == OVS_TITLE) cv_rrect(cv, r[0], r[1] + rh - 1, r[0] + rw, r[1] + rh, 0.5f, C_LINE);
+        if (row == sel) {
+            cv_rrect(cv, r[0] + 1, r[1] + 1, r[0] + rw - 1, r[1] + rh - 1, rh * 0.18f, UI_STATE);
+            cv_rring(cv, r[0] + 1, r[1] + 1, r[0] + rw - 1, r[1] + rh - 1, rh * 0.18f, fmaxf(1.0f, rh * 0.03f), UI_ACCENT);
+        }
+        if (q->style == OVS_BACK) { cv_text(cv, r[0] + (rw - cv_text_w(q->left, is)) / 2, cy, q->left, is, UI_ON_VARIANT); continue; }
+        if (q->style == OVS_BUTTON) { ui_primary_button(cv, r, q->left, 1, row == sel); continue; }
+        cv_text(cv, x0, cy, q->left, is, q->style == OVS_TITLE || row == sel ? UI_ON : UI_ON_VARIANT);
+        if (q->right[0]) cv_text(cv, x1 - cv_text_w(q->right, is), cy, q->right, is, UI_ON_VARIANT);
+        if (q->style == OVS_TITLE) cv_rrect(cv, r[0], r[1] + rh - 1, r[0] + rw, r[1] + rh, 0.5f, UI_OUTLINE);
     }
 }
 // The start screen (overlay_layout.h OVSK_*): the game's own icon and name, whether it is ready, the four path and save rows, the skip
