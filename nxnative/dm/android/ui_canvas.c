@@ -47,3 +47,13 @@ void cv_pf_text(const ov_canvas *cv, float x, float cy, const char *s, int scale
     cv_ink k = {cv, c}; ui_text_set_pack(dm_overlay_font());
     pf_draw(dm_overlay_font(), s, (int)(x + 0.5f), (int)(cy + PF_CAP * scale / 2.0f + 0.5f), scale, cv_text_plot, &k);
 }
+
+void cv_image(const ov_canvas *cv, float x, float y, float w, float h, int iw, int ih, const uint8_t *rgba) {   // nearest texel, straight alpha
+    if (!rgba || iw < 1 || ih < 1 || w < 1 || h < 1) return;
+    for (int j = (int)y; j < (int)(y + h); j++) for (int i = (int)x; i < (int)(x + w); i++) {
+        int tx = (int)((i + 0.5f - x) * iw / w), ty = (int)((j + 0.5f - y) * ih / h);
+        if (tx < 0 || ty < 0 || tx >= iw || ty >= ih) continue;
+        const uint8_t *t = rgba + 4 * ((size_t)ty * iw + tx);
+        if (t[3]) cv_blend(cv, i, j, t, t[3] / 255.0f);
+    }
+}

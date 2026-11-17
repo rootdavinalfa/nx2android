@@ -459,28 +459,51 @@ static void ov_save_panel(const ov_canvas *cv, int st) {
         if (q->style == OVS_TITLE) cv_rrect(cv, r[0], r[1] + rh - 1, r[0] + rw, r[1] + rh, 0.5f, C_LINE);
     }
 }
-// The start screen (overlay_layout.h START_*): the game's start, the skip switch, and the missing-RomFS notice. It reuses the pause menu's panel rectangle and
-// row geometry; the notice is the last line.
+// The start screen (overlay_layout.h OVSK_*): the game's own icon and name, whether it is ready, the four path and save rows, the skip
+// switch and the controller hint. dm_start_info is filled when the screen opens, so every row shows what the app will actually use.
 static void start_panel(const ov_canvas *cv, int st) {
-    float p[4] = {0, 0, (float)cv->w, (float)cv->h}, r[4]; ov_menu_rowrect(p, 0, r);
-    float rh = r[3], rw = r[2];
-    int sel = (st >> 4 & 15) - 1, missing = st >> 8 & 1, running = st >> 9 & 1;
-    int is = (int)fmaxf(1, roundf(rh * 0.30f));
-    cv_rrect(cv, 0, 0, p[2], p[3], rh * 0.18f, C_BG);
-    for (int row = 0; row < START_N; row++) {
-        if (row == START_RETRY && !missing) continue;   // the retry row only when the RomFS is missing
-        ov_menu_rowrect(p, row, r); float cy = r[1] + rh / 2;
-        if (row == sel) cv_rrect(cv, r[0], r[1] + rh * 0.08f, r[0] + rw, r[1] + rh * 0.92f, rh * 0.14f, C_HI);
-        const char *label = row == START_GAME && running ? "Back to game" : START_LABELS[row];
-        cv_text(cv, r[0] + rh * 0.15f, cy, label, is, row == sel ? C_WHITE : C_DIM);
+    ov_start_info si; if (!dm_start_info(&si)) return;
+    float W = (float)cv->w, H = (float)cv->h, p[4] = {0, 0, W, H}, r[4];
+    int sel = (st >> 4 & 15) - 1, from_menu = st >> 9 & 1, missing = !si.romfs_ok;
+    float unit = ov_sheet_unit(p);
+    cv_rrect(cv, 1, 1, W - 1, H - 1, H * 0.05f, UI_SURFACE);
+    static uint8_t *icon; static int iw, ihgt, tried;   // the port's own icon, read once
+    if (!tried) { tried = 1; if (!dm_asset_image("ui/icon.png", &icon, &iw, &ihgt)) icon = NULL; }
+    ov_start_rowrect(p, OVSK_HEADER, r);
+    float ih = r[3] * 0.74f, icx = r[0] + ih * 0.6f, icy = r[1] + r[3] / 2;
+    if (icon) cv_image(cv, icx - ih / 2, icy - ih / 2, ih, ih, iw, ihgt, icon);
+    else { cv_disc(cv, icx, icy, ih / 2, UI_CONTAINER); ui_icon(cv, UI_ICON_PAD, icx, icy, ih * 0.5f, UI_ON_VARIANT); }
+    cv_text(cv, r[0] + ih * 1.2f, r[1] + r[3] * 0.34f, si.name[0] ? si.name : "nx2android", (int)lroundf(r[3] * 0.30f), UI_ON);
+    char ver[96]; snprintf(ver, sizeof ver, "%s%s", si.version[0] ? si.version : "", si.container ? "  \xc2\xb7  container" : "");
+    if (ver[0]) cv_text(cv, r[0] + ih * 1.2f, r[1] + r[3] * 0.72f, ver, (int)lroundf(r[3] * 0.19f), UI_ON_VARIANT);
+    ov_start_rowrect(p, OVSK_STATUS, r);
+    float ch = r[3] * 0.66f, cy = r[1] + r[3] / 2;
+    if (from_menu) cv_text(cv, r[0], cy, "Save your game first: the game is held", (int)lroundf(r[3] * 0.24f), UI_ACCENT);
+    else if (missing) cv_text(cv, r[0], cy, si.notice[0] ? si.notice : "RomFS not found", (int)lroundf(r[3] * 0.22f), UI_ERROR);
+    else {
+        float x = r[0];
+        ui_chip(cv, x, cy, ch, "RomFS", UI_OK); x += ui_chip_w("RomFS", ch) + unit * 0.12f;
+        ui_chip(cv, x, cy, ch, "Save", UI_OK); x += ui_chip_w("Save", ch) + unit * 0.12f;
+        if (si.access_ok == 0) ui_chip(cv, x, cy, ch, "All files access", UI_WARN);
     }
-    if (running) {   // opened from the pause menu: the game is held, save first
-        ov_menu_rowrect(p, START_N, r); float cy = r[1] + rh / 2;
-        cv_text(cv, r[0] + rh * 0.15f, cy, "Save your game first: the game is held", is, C_ACCENT);
-    } else if (missing) {   // the notice: the RomFS is not there
-        ov_menu_rowrect(p, START_N, r); float cy = r[1] + rh / 2;
-        cv_text(cv, r[0] + rh * 0.15f, cy, "RomFS not found: copy/push it first", is, C_ACCENT);
-    }
+    ov_start_rowrect(p, OVSK_PRIMARY, r);
+    ui_primary_button(cv, r, missing ? "Retry (RomFS not found)" : from_menu ? "Back to game" : "Start game", 1, sel == (missing ? START_RETRY : START_GAME));
+    ov_start_rowrect(p, OVSK_ROMFS, r);
+    ui_row(cv, r, UI_ICON_FOLDER, "ROM data location", si.romfs, UI_TRAIL_CHEVRON, 0, sel == START_ROMFS);
+    ui_icon(cv, missing ? UI_ICON_CROSS : UI_ICON_CHECK, r[0] + r[2] - r[3] * 0.95f, r[1] + r[3] / 2, r[3] * 0.30f,
+            missing ? UI_ERROR : UI_ACCENT);
+    ov_start_rowrect(p, OVSK_SAVE, r);
+    ui_row(cv, r, UI_ICON_SAVE, "Save folder", si.save, UI_TRAIL_CHEVRON, 0, sel == START_SAVE);
+    ov_start_rowrect(p, OVSK_EXPORT, r);
+    char note[96]; int ev = dm_save_note(note, sizeof note);
+    ui_row(cv, r, UI_ICON_DOWN, "Export save", ev == OVX_BUSY || ev == OVX_DONE ? note : NULL, UI_TRAIL_CHEVRON, 0, sel == START_EXPORT);
+    ov_start_rowrect(p, OVSK_IMPORT, r);
+    ui_row(cv, r, UI_ICON_UP, "Import save", NULL, UI_TRAIL_CHEVRON, 0, sel == START_IMPORT);
+    ov_start_rowrect(p, OVSK_SKIP, r);
+    ui_row(cv, r, UI_ICON_DISPLAY, "Don't show this screen again", NULL, UI_TRAIL_SWITCH, 0, sel == START_SKIP);
+    ov_start_rowrect(p, OVSK_HINT, r);
+    const char *hint = missing ? "A  Retry      B  Back" : "A  Start      B  Back";
+    cv_text(cv, r[0] + (r[2] - cv_text_w(hint, (int)lroundf(r[3] * 0.22f))) / 2, r[1] + r[3] / 2, hint, (int)lroundf(r[3] * 0.22f), UI_ON_VARIANT);
 }
 // The kit's own panel: every widget of ui_widgets.h at once, for a screenshot that checks the look (DM_UI_KIT=1 in env.txt). Not a screen.
 static void ui_kit_panel(const ov_canvas *cv) {

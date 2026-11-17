@@ -4,6 +4,7 @@
 #pragma once
 #include <math.h>
 #include "dm_input.h"
+#include "ui_sheet.h"
 enum { OV_STICK_L, OV_STICK_R, OV_BUTTON, OV_DPAD, OV_MENU };   // OV_MENU: the menu button (always shown, 70%): pauses the game and opens the settings
 typedef struct { int kind; float ax, x, y, w, h; uint64_t btn; const char *label, *name; } ov_ctl;   // ax: the anchor, as a fraction of the window's width; name: the table's
 // The layouts: dm/android/overlay_default.tsv with the game profile's moves (android.tsv overlay rows), compiled by build.py into android_profile.h. Both list the
@@ -177,21 +178,19 @@ static inline int ov_menu_item(int tab, int row) {
 int dm_menu_state(void);
 enum { OVX_IDLE, OVX_BUSY, OVX_DONE, OVX_NOSAVE, OVX_FAILED };   // Export save: the button; copying; the export's name; the game has not saved yet; failed
 int dm_save_note(char *out, int cap);   // front_android.c: the outcome (OVX_*) and the last export's name, or why it failed
-static inline float ov_menu_scale(void) { float s = dm_overlay_scale(), fit = 0.92f / (OVM_ROWS * OV_MENU_ROW + 2 * OV_MENU_PAD); return s < fit ? s : fit; }
-static inline void ov_menu_rect(float W, float H, float r[4]) {   // x, y, width, height in window pixels
-    float s = ov_menu_scale(), pw = OV_MENU_W * H * s, ph = (OVM_ROWS * OV_MENU_ROW + 2 * OV_MENU_PAD) * H * s;
-    if (pw > W * 0.96f) pw = W * 0.96f;
-    r[0] = (W - pw) / 2; r[1] = (H - ph) / 2; r[2] = pw; r[3] = ph;
-}
+// The sheet is one rectangle for every panel (ui_sheet.h), cut into a 10-unit grid; the pause menu uses the first 8 rows of it, and the
+// following units are its title band and Resume (ui_widgets.h draws it). These three wrappers are what the panel code and the external
+// display have always called, so the geometry has exactly one source.
+static inline float ov_menu_scale(void) { return ov_sheet_scale(dm_overlay_scale()); }
+static inline void ov_menu_rect(float W, float H, float r[4]) { ov_sheet_rect(W, H, dm_overlay_scale(), r); }   // x, y, width, height in window pixels
 static inline void ov_menu_rowrect(const float p[4], int row, float r[4]) {   // row's rectangle in the panel p
-    float u = p[3] / (OVM_ROWS * OV_MENU_ROW + 2 * OV_MENU_PAD);
-    r[0] = p[0] + OV_MENU_PAD * u; r[1] = p[1] + (OV_MENU_PAD + row * OV_MENU_ROW) * u; r[2] = p[2] - 2 * OV_MENU_PAD * u; r[3] = OV_MENU_ROW * u;
+    ov_sheet_span(p, (ov_span){row * OV_SHEET_ROW, OV_SHEET_ROW}, r);
 }
 static inline int ov_menu_row_at(float x, float y, float W, float H) {   // the row under (x, y): 0..OVM_ROWS-1, -1 the panel elsewhere, -2 outside it
     float r[4]; ov_menu_rect(W, H, r);
     if (x < r[0] || x >= r[0] + r[2] || y < r[1] || y >= r[1] + r[3]) return -2;
-    float q[4]; ov_menu_rowrect(r, 0, q); int i = (int)floorf((y - q[1]) / q[3]);
-    return i >= 0 && i < OVM_ROWS ? i : -1;
+    for (int i = 0; i < OVM_ROWS; i++) if (ov_sheet_span_at(r, (ov_span){i * OV_SHEET_ROW, OV_SHEET_ROW}, x, y)) return i;
+    return -1;
 }
 static inline int ov_menu_tab_at(float x, const float p[4]) { float r[4]; ov_menu_rowrect(p, 0, r); int t = (int)((x - r[0]) / (r[2] / OVM_TABS)); return t < 0 ? 0 : t >= OVM_TABS ? OVM_TABS - 1 : t; }
 // the Opacity slider's track in its row (x, y of its left end's centre line, width): the right part of the row, room for the value after it
@@ -206,6 +205,35 @@ static inline int ov_menu_track_value(float x, const float p[4], int row) {   //
 #define START_ST 0x80000
 enum { START_GAME, START_ROMFS, START_SAVE, START_EXPORT, START_IMPORT, START_SKIP, START_RETRY, START_N };
 static const char *const START_LABELS[START_N] = {"Start game", "ROM data location", "Save folder", "Export save to folder", "Import save from folder", "Don't show this screen again", "Retry (RomFS not found)"};
+// The start screen's rows on the sheet's grid: a header, the status band, the primary action, the four path/save rows, the skip switch and
+// the controller hint. A touch or a controller reaches only the rows that name an action.
+enum { OVSK_HEADER, OVSK_STATUS, OVSK_PRIMARY, OVSK_ROMFS, OVSK_SAVE, OVSK_EXPORT, OVSK_IMPORT, OVSK_SKIP, OVSK_HINT, OVSK_N };
+static const ov_span OV_START_SPANS[OVSK_N] = {{0, 1.5f}, {1.5f, 1.0f}, {2.5f, 1.2f}, {3.7f, 1.2f}, {4.9f, 1.2f}, {6.1f, 1.0f}, {7.1f, 1.0f}, {8.1f, 1.0f}, {9.1f, 0.9f}};
+static inline int ov_start_action(int kind, int missing) {   // the action a row does, or -1 for a presentation row
+    switch (kind) {
+    case OVSK_PRIMARY: return missing ? START_RETRY : START_GAME;
+    case OVSK_ROMFS: return START_ROMFS; case OVSK_SAVE: return START_SAVE; case OVSK_EXPORT: return START_EXPORT;
+    case OVSK_IMPORT: return START_IMPORT; case OVSK_SKIP: return START_SKIP; }
+    return -1;
+}
+static inline void ov_start_rowrect(const float p[4], int kind, float r[4]) { ov_sheet_span(p, OV_START_SPANS[kind], r); }
+static inline int ov_start_action_at(float x, float y, float W, float H, int missing) {   // START_*, -1 a presentation row, -2 outside the sheet
+    float p[4]; ov_menu_rect(W, H, p);
+    if (x < p[0] || x >= p[0] + p[2] || y < p[1] || y >= p[1] + p[3]) return -2;
+    for (int k = 0; k < OVSK_N; k++) if (ov_sheet_span_at(p, OV_START_SPANS[k], x, y)) return ov_start_action(k, missing);
+    return -1;
+}
+static inline int ov_start_order(int i, int missing) {   // the rows a controller steps through, in screen order
+    static const int kinds[] = {OVSK_PRIMARY, OVSK_ROMFS, OVSK_SAVE, OVSK_EXPORT, OVSK_IMPORT, OVSK_SKIP};
+    return ov_start_action(kinds[i], missing);
+}
+static inline int ov_start_nav(int cur, int dir, int missing) {
+    int i = 0; while (i < 6 && ov_start_order(i, missing) != cur) i++;
+    return ov_start_order((i + (dir > 0 ? 1 : 5)) % 6, missing);
+}
+// What the start screen shows (front_android.c fills it once, when the screen opens; the panel reads a copy under the lock)
+typedef struct { char name[64], version[32], romfs[600], save[600], notice[160]; int romfs_ok, access_ok, container, filled; } ov_start_info;
+int dm_start_info(ov_start_info *out);
 
 // ---- the layout editor (front_android.c, from the menu's Edit layout): the game stays held; every control (the menu button too) can be dragged, and
 // resized by a pinch or the toolbar's - and + (the tapped control, or all of them when none is). A toolbar under the top edge: its hint line and buttons;

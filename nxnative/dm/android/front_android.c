@@ -12,6 +12,7 @@
 #include "overlay_layout.h"
 #include "pixel_font.h"
 #include "ui_text.h"
+#include "overlay_theme.h"
 #include "saves_android.h"
 #include <math.h>
 #include <time.h>
@@ -82,7 +83,9 @@ static _Atomic int g_set_overlay = 1, g_set_rumble = 1, g_set_fps;   // the game
 static _Atomic int g_set_opacity = 60;   // the gamepad's opacity, percent (OV_OPACITY_MIN..MAX: the menu's Opacity slider)
 static _Atomic int g_set_grid;   // the layout editor's Snap to grid
 static _Atomic int g_set_labels = -1;   // a controller's face buttons by their label (1) or their position (0); -1: as env.txt says (pad_labels)
-static _Atomic int g_start_screen = 1, g_start_hi, g_romfs_missing, g_start_from_menu;   // the start screen (settings.txt start_screen=), its highlighted row, the missing-RomFS notice, opened from the pause menu
+static _Atomic int g_start_screen = 1, g_start_hi, g_romfs_missing, g_start_from_menu;   // the start screen's content version (g_start_ver): the panel is rastered again when a path changes
+static _Atomic int g_start_ver;
+static void start_info_fill(void);   // the start screen (settings.txt start_screen=), its highlighted row, the missing-RomFS notice, opened from the pause menu
 static char g_save_folder[600];   // settings.txt save_folder=: the game's save folder (a normal path), empty: the app's internal save
 // the player's own layout (overlay_layout.h dm_overlay_custom): [0] the saved one (settings.txt ui= rows), [1] the layout editor's while it is open; per layout
 // and control: x + 1, y + 1 in 1/10000 of the window's width and height (0 = the layout's place), the size factor in 1/1000 (0 = 1), 1 when hidden
@@ -506,7 +509,8 @@ static _Atomic int g_sp_on, g_sp_hi = -1, g_sp_ver;   // the save picker (below)
 static _Atomic int g_sv_st, g_sv_n;                   // Export save: its outcome (overlay_layout.h OVX_*), the exports made
 int dm_menu_state(void) {
     if (atomic_load(&g_tx_on)) return 1 << 16 | (atomic_load(&g_tx_ver) & 0xffff);   // the text entry's panel (gfx_vk_present.c ov_text_panel)
-    if (atomic_load(&g_start_screen)) return START_ST | (atomic_load(&g_start_hi) + 1) << 4 | (atomic_load(&g_romfs_missing) ? 1 : 0) << 8 | (atomic_load(&g_start_from_menu) ? 1 : 0) << 9;
+    if (atomic_load(&g_start_screen)) return START_ST | (atomic_load(&g_start_hi) + 1) << 4 | (atomic_load(&g_romfs_missing) ? 1 : 0) << 8 | (atomic_load(&g_start_from_menu) ? 1 : 0) << 9
+                                               | (atomic_load(&g_start_ver) & 255) << 20;
     if (!atomic_load(&g_menu)) return -1;
     if (atomic_load(&g_edit)) return OVE_ST | atomic_load(&g_ed_st);
     if (atomic_load(&g_sp_on)) return OVS_ST | (atomic_load(&g_sp_hi) + 1) << 4 | (atomic_load(&g_sp_ver) & 255) << 20;
@@ -572,6 +576,7 @@ static void romfs_location_change(void) {   // the start screen's ROM data locat
     FILE *f = fopen(env, "a"); if (f) { fprintf(f, "\n# the start screen's ROM data location\nDM_ROMFS=%s\n", dst); fclose(f); }
     setenv("DM_ROMFS", dst, 1);
     LOG("RomFS location: %s → %s (%ld files, %lld bytes)", old, dst, files, bytes);
+    start_info_fill(); dm_overlay_redraw();
 }
 static void save_folder_change(void) {   // the start screen's save folder: the game's save moves there at the next start
     char path[512] = "";
@@ -591,6 +596,7 @@ static void save_folder_change(void) {   // the start screen's save folder: the 
     snprintf(g_save_folder, sizeof g_save_folder, "%s", dst);
     settings_save();
     LOG("save folder: %s (the game's save moves there at the next start)", dst);
+    start_info_fill(); dm_overlay_redraw();
 }
 static void save_export_to(void) {   // the start screen's Export save to folder: a timestamped subfolder of the typed folder
     char path[512] = "";
@@ -599,6 +605,7 @@ static void save_export_to(void) {   // the start screen's Export save to folder
     int r = dm_saves_export_to(path, name, sizeof name, err, sizeof err);
     if (r) LOG("[RED] [saves] export to %s failed: %s", path, err);
     else LOG("[saves] exported the save to %s/%s", path, name);
+    start_info_fill(); dm_overlay_redraw();
 }
 static void save_import_from(void) {   // the start screen's Import save from folder: the folder's files at the top, imported at the next start
     char path[512] = "";
@@ -607,6 +614,7 @@ static void save_import_from(void) {   // the start screen's Import save from fo
     int r = dm_saves_import_from(path, name, sizeof name, err, sizeof err);
     if (r) LOG("[RED] [saves] import from %s failed: %s", path, err);
     else LOG("[saves] %s will be imported at the next start", name);
+    start_info_fill(); dm_overlay_redraw();
 }
 static void menu_do(int item) {
     if (item == OVM_OVERLAY) { atomic_store(&g_set_overlay, !atomic_load(&g_set_overlay)); atomic_store(&g_overlay, 1); settings_save(); }
@@ -620,7 +628,7 @@ static void menu_do(int item) {
     else if (item == OVM_EXPORT) { if (atomic_load(&g_sv_st) == OVX_BUSY) return; save_export(); }
     else if (item == OVM_IMPORT) { dm_haptics_android_tap(); sp_open(); return; }
     else if (item == OVM_AUDIO) { menu_audio(); }
-    else if (item == OVM_START) { atomic_store(&g_start_from_menu, 1); atomic_store(&g_start_screen, 1); atomic_store(&g_start_hi, 0); menu_close(); dm_overlay_redraw(); return; }
+    else if (item == OVM_START) { atomic_store(&g_start_from_menu, 1); atomic_store(&g_start_screen, 1); atomic_store(&g_start_hi, 0); start_info_fill(); menu_close(); dm_overlay_redraw(); return; }
     if (item >= 0 && item < OVM_N) dm_haptics_android_tap();
     if (item == OVM_RESUME) menu_close(); else dm_overlay_redraw();
 }
@@ -680,8 +688,8 @@ static void start_screen_do(int item) {
     if (item == START_SAVE) { run_async(save_folder_change); return; }
     if (item == START_EXPORT) { run_async(save_export_to); return; }
     if (item == START_IMPORT) { run_async(save_import_from); return; }
-    if (atomic_load(&g_romfs_missing)) {   // the RomFS was missing: check it again before starting
-        if (!romfs_readable(g_act, g_sdk)) { dm_overlay_redraw(); return; }
+    if (item == START_RETRY || atomic_load(&g_romfs_missing)) {   // the RomFS was missing (or Retry was pressed): check it again before starting
+        if (!romfs_readable(g_act, g_sdk)) { start_info_fill(); dm_overlay_redraw(); return; }
         atomic_store(&g_romfs_missing, 0);
     }
     if (item == START_SKIP) { atomic_store(&g_start_screen, 0); settings_save(); }
@@ -691,14 +699,14 @@ static void start_screen_do(int item) {
 }
 static void start_touch(AInputEvent *e, float W, float H) {
     if ((AMotionEvent_getAction(e) & AMOTION_EVENT_ACTION_MASK) != AMOTION_EVENT_ACTION_UP) return;
-    int row = ov_menu_row_at(AMotionEvent_getX(e, 0), AMotionEvent_getY(e, 0), W, H);
-    if (row >= 0 && row < START_N) start_screen_do(row);
+    int a = ov_start_action_at(AMotionEvent_getX(e, 0), AMotionEvent_getY(e, 0), W, H, atomic_load(&g_romfs_missing));
+    if (a >= 0) start_screen_do(a);   // the header, the status band and the hint are not pressable
 }
 static void start_key(uint64_t bit) {
-    int hi = atomic_load(&g_start_hi);
-    if (bit == DM_BTN_UP || bit == DM_BTN_DOWN) { hi = (hi + (bit == DM_BTN_UP ? START_N - 1 : 1)) % START_N; atomic_store(&g_start_hi, hi); dm_overlay_redraw(); }
+    int hi = atomic_load(&g_start_hi), missing = atomic_load(&g_romfs_missing);
+    if (bit == DM_BTN_UP || bit == DM_BTN_DOWN) { hi = ov_start_nav(hi, bit == DM_BTN_DOWN ? 1 : -1, missing); atomic_store(&g_start_hi, hi); dm_overlay_redraw(); }
     else if (bit == DM_BTN_A) start_screen_do(hi);
-    else if (bit == DM_BTN_B || bit == DM_BTN_PLUS) start_screen_do(START_GAME);
+    else if (bit == DM_BTN_B || bit == DM_BTN_PLUS) start_screen_do(missing ? START_RETRY : START_GAME);
 }
 // ---- the save manager (saves_android.c): Export save copies the game's committed save to the files folder's saves/ on a thread of its own (the row shows it
 // copying, then the export's name); Import save opens the picker, in the menu's panel (overlay_layout.h OVS_*): the saves there newest first, a page of
@@ -1346,21 +1354,39 @@ static int is_container_file(const char *p) {   // a single-file RomFS (porter/r
     int fd = open(p, O_RDONLY); if (fd < 0) return 0;
     char m[4]; int ok = read(fd, m, 4) == 4 && !memcmp(m, "NXZC", 4); close(fd); return ok;
 }
-static int romfs_readable(ANativeActivity *act, int sdk) {   // 0: the game cannot read its RomFS, and the app ends
-    const char *r = getenv("DM_ROMFS"), *own[] = {g_root, act->internalDataPath}; char rr[4096], orr[4096];
-    const char *rp = r && realpath(r, rr) ? rr : r;   // canonical paths: /sdcard/… is the /storage/emulated/0/… Android names the files folder by
-    int own_path = 0;
-    for (int i = 0; i < 2; i++) { const char *o = own[i] && realpath(own[i], orr) ? orr : own[i]; size_t n = o ? strlen(o) : 0;
-        if (!rp || (n && !strncmp(rp, o, n) && (rp[n] == '/' || !rp[n]))) { own_path = 1; break; } }
-    struct stat st; int e = stat(r, &st) ? errno : (S_ISDIR(st.st_mode) || (S_ISREG(st.st_mode) && is_container_file(r))) ? 0 : ENOTDIR;
-    if (e) { LOG("[RED] RomFS: %s is not there (errno=%d): an SD card that is not in, a folder moved or renamed, or a container file that is not one; "
-                 "porter install --romfs-at <folder> or --container-at <file> points the app at it. The game is not started", r, e); return 0; }
-    if (own_path) return 1;   // the app's own folders need no permission
+int romfs_check(const char *path, char *err, int cap) {   // 1 when the path is what the host will accept: a folder, or a container file. No JNI, no UI
+    struct stat st; int e = !path || !*path ? ENOENT : stat(path, &st) ? errno : (S_ISDIR(st.st_mode) || (S_ISREG(st.st_mode) && is_container_file(path))) ? 0 : ENOTDIR;
+    if (!e) return 1;
+    if (err) snprintf(err, (size_t)cap, "%s: %s", path && *path ? path : "(no RomFS set)", e == ENOTDIR ? "not a RomFS folder or container file" : strerror(e));
+    return 0;
+}
+static _Atomic int g_access = -1;   // All files access (READ_EXTERNAL_STORAGE before Android 11): 1 granted, 0 not, -1 not known
+int romfs_access_ok(void) { return atomic_load(&g_access); }
+
+static int access_probe(ANativeActivity *act, int sdk) {   // the JNI question the start asks: the start screen only reads its cached answer
     JNIEnv *E = act->env; jclass c; jmethodID m; int ok = -1;   // -1: not known
     if (sdk >= 30) { c = (*E)->FindClass(E, "android/os/Environment"); m = c ? (*E)->GetStaticMethodID(E, c, "isExternalStorageManager", "()Z") : NULL; if (m) ok = (*E)->CallStaticBooleanMethod(E, c, m) ? 1 : 0; }
     else { jstring s = (*E)->NewStringUTF(E, "android.permission.READ_EXTERNAL_STORAGE"); c = (*E)->GetObjectClass(E, act->clazz);
            m = s ? (*E)->GetMethodID(E, c, "checkSelfPermission", "(Ljava/lang/String;)I") : NULL; if (m) ok = (*E)->CallIntMethod(E, act->clazz, m, s) == 0; }   // PERMISSION_GRANTED
     if (jx(E)) ok = -1;
+    return ok;
+}
+
+static int romfs_readable(ANativeActivity *act, int sdk) {   // 0: the game cannot read its RomFS, and the app ends
+    const char *r = getenv("DM_ROMFS"), *own[] = {g_root, act->internalDataPath}; char rr[4096], orr[4096];
+    char err[700];
+    if (!romfs_check(r, err, sizeof err)) {
+        LOG("[RED] RomFS: %s (an SD card that is not in, a folder moved or renamed, or a container file that is not one); "
+            "porter install --romfs-at <folder> or --container-at <file> points the app at it. The game is not started", err);
+        return 0;
+    }
+    const char *rp = r && realpath(r, rr) ? rr : r;   // canonical paths: /sdcard/… is the /storage/emulated/0/… Android names the files folder by
+    int own_path = 0;
+    for (int i = 0; i < 2; i++) { const char *o = own[i] && realpath(own[i], orr) ? orr : own[i]; size_t n = o ? strlen(o) : 0;
+        if (!rp || (n && !strncmp(rp, o, n) && (rp[n] == '/' || !rp[n]))) { own_path = 1; break; } }
+    if (own_path) return 1;   // the app's own folders need no permission
+    int ok = access_probe(act, sdk);
+    atomic_store(&g_access, ok);
     const char *what = sdk >= 30 ? "All files access" : "the storage permission (READ_EXTERNAL_STORAGE)";
     if (!ok) {
         LOG("[RED] RomFS: %s is outside the app's files folder, and the app does not have %s, so the game cannot read its files there: the game is not started. "
@@ -1372,6 +1398,38 @@ static int romfs_readable(ANativeActivity *act, int sdk) {   // 0: the game cann
     LOG("RomFS: %s, outside the app's files folder (%s granted)", r, what);
     return 1;
 }
+static ov_start_info g_start_info;
+static pthread_mutex_t g_start_mu = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic int g_start_ver;
+static void start_info_fill(void) {   // when the screen opens: the port's name and version, the paths, and the RomFS check. No tree walks, no JNI
+    ov_start_info s; memset(&s, 0, sizeof s);
+    char buf[400];
+    if (dm_asset_text("ui/info.txt", buf, sizeof buf))
+        for (char *line = buf; *line;) {
+            char *end = strchr(line, '\n'); if (end) *end = 0;
+            if (!strncmp(line, "name=", 5)) snprintf(s.name, sizeof s.name, "%s", line + 5);
+            else if (!strncmp(line, "version=", 8)) snprintf(s.version, sizeof s.version, "%s", line + 8);
+            line = end ? end + 1 : line + strlen(line);
+        }
+    const char *r = getenv("DM_ROMFS"), *sv = getenv("DM_SAVE");
+    snprintf(s.romfs, sizeof s.romfs, "%s", r ? r : "");
+    snprintf(s.save, sizeof s.save, "%s", sv ? sv : "");
+    s.container = r && is_container_file(r);
+    s.romfs_ok = romfs_check(r, s.notice, sizeof s.notice);
+    s.access_ok = romfs_access_ok();
+    atomic_store(&g_romfs_missing, !s.romfs_ok);
+    s.filled = 1;
+    pthread_mutex_lock(&g_start_mu); g_start_info = s; pthread_mutex_unlock(&g_start_mu);
+    atomic_fetch_add(&g_start_ver, 1);
+}
+int dm_start_info(ov_start_info *out) {
+    int ok = 0;
+    pthread_mutex_lock(&g_start_mu);
+    if (g_start_info.filled && out) { *out = g_start_info; ok = 1; }
+    pthread_mutex_unlock(&g_start_mu);
+    return ok;
+}
+
 __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActivity *act, void *saved, size_t saved_size) {
     (void)saved; (void)saved_size;
     g_act = act;
@@ -1412,6 +1470,7 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
     if (dm_saves_start(g_root)) { LOG("[saves] the request asked the app to end: the game is not started"); g_quit = 1; return; }
     g_sdk = sdk;
     if (!romfs_readable(act, sdk)) atomic_store(&g_romfs_missing, 1);   // the start screen says the RomFS is missing and offers Retry
+    start_info_fill();
     dm_haptics_android_start(act, atomic_load(&g_set_rumble)); dm_lan_android_start(act);
     { pthread_t w; if (!pthread_create(&w, NULL, pad_watch, act->vm)) pthread_detach(w); }
     { pthread_t w; if (!pthread_create(&w, NULL, temp_watch, act->vm)) pthread_detach(w); }

@@ -5,6 +5,7 @@
 #include "dm.h"
 #include "overlay_layout.h"
 #include "pixel_font_latin1.h"
+#include "overlay_theme.h"
 #include <android/asset_manager.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -29,6 +30,14 @@ const uint8_t *dm_overlay_font(void) {
     if (b && n >= 8 && !memcmp(b, "NXPF", 4)) f = b;
     else { free(b); f = PF_LATIN1; LOG("[RED] the APK has no overlay font (assets/font/ui.bin): the overlay draws Latin-1 only, Chinese, Japanese and Korean as boxes"); }
     return f;
+}
+
+int dm_asset_text(const char *name, char *out, int cap) {   // a text asset into a NUL-terminated buffer: ui/info.txt on the start screen
+    if (!out || cap < 1) return 0;
+    size_t n = 0; uint8_t *b = asset(name, &n);
+    if (!b) return 0;
+    size_t k = n < (size_t)cap - 1 ? n : (size_t)cap - 1;
+    memcpy(out, b, k); out[k] = 0; free(b); return 1;
 }
 
 static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
@@ -66,6 +75,16 @@ static uint8_t *png_rgba(const uint8_t *f, size_t n, int *pw, int *ph) {   // RG
     free(raw); *pw = (int)w; *ph = (int)h;
     return out;
 }
+
+int dm_asset_image(const char *name, uint8_t **px, int *w, int *h) {   // an 8-bit PNG asset as RGBA texels: ui/icon.png on the start screen
+    size_t n = 0; uint8_t *b = asset(name, &n);
+    if (!b) return 0;
+    uint8_t *rgba = png_rgba(b, n, w, h);
+    free(b);
+    if (!rgba) return 0;
+    *px = rgba; return 1;
+}
+
 
 static int ctl_index(const char *name) {   // theme.tsv's name of a control (overlay_default.tsv's) → its index in the layouts
     for (int i = 0; i < OV_N; i++) if (!strcmp(name, OV_LAYOUTS[0][i].name)) return i;
