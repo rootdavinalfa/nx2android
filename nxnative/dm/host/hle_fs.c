@@ -196,11 +196,14 @@ static cf_entry_t *cf_find(cf_t *c, const char *rel) {
 }
 static int cf_is_dir(cf_t *c, const char *rel) {   // a directory is a prefix of some entry's path
     size_t L = strlen(rel);
-    for (size_t i = 0; i < c->n; i++) if (!strncmp(c->e[i].path, rel, L) && c->e[i].path[L] == '/') return 1;
+    if (L && rel[L - 1] == '/') L--;   // a trailing slash names the same directory (UE probes GetEntryType("rom:/FFRS/Content/Paks/"))
+    for (size_t i = 0; i < c->n; i++) if (!strncmp(c->e[i].path, rel, L) && (c->e[i].path[L] == '/' || !c->e[i].path[L])) return 1;
     return 0;
 }
 static void cf_dir_entries(cf_t *c, const char *rel, DirectoryEntry **out, int64_t *n) {   // the entries directly under rel, as ReadDirectory lists them
-    size_t L = strlen(rel); int64_t k = 0, cap = 0; DirectoryEntry *v = NULL;
+    size_t L = strlen(rel);
+    if (L && rel[L - 1] == '/') L--;   // a trailing slash names the same directory (UE lists "rom:/FFRS/Content/Paks/")
+    int64_t k = 0, cap = 0; DirectoryEntry *v = NULL;
     for (size_t i = 0; i < c->n; i++) {
         const char *p = c->e[i].path;
         if (L && (strncmp(p, rel, L) || p[L] != '/')) continue;
