@@ -9,6 +9,7 @@ ANDROID = REPO / 'nxnative' / 'dm' / 'android'
 HARNESS = r'''
 #include <stdio.h>
 #include "ui_sheet.h"
+static float unit_of(const float p[4]) { return ov_sheet_unit(p); }
 int main(void) {
     float p[4], r[4], q[4];
     ov_sheet_rect(1920, 1080, 2.0f, p);
@@ -26,6 +27,15 @@ int main(void) {
     ov_sheet_rect(600, 1080, 2.0f, p);
     printf("narrow.x=%f narrow.w=%f\n", p[0], p[2]);
     printf("fit=%f\n", ov_sheet_scale(2.0f));
+    // every screen's table must live inside the sheet's padded band, in order and without overlapping
+    const ov_span *tables[3] = {OV_START_SPANS, OV_BROW_SPANS, NULL};
+    int counts[3] = {9, OV_BROW_ROWS, 0};
+    for (int t = 0; t < 3; t++) for (int i = 0; i < counts[t]; i++) {
+        ov_sheet_span(p, tables[t][i], r);
+        float top = p[1] + OV_SHEET_PAD * unit_of(p), bot = p[1] + p[3] - OV_SHEET_PAD * unit_of(p);
+        printf("fit_%d_%d=%d\n", t, i, r[1] >= top - 0.01f && r[1] + r[3] <= bot + 0.01f);
+        if (i) { ov_sheet_span(p, tables[t][i - 1], q); printf("order_%d_%d=%d\n", t, i, r[1] >= q[1] + q[3] - 0.01f); }
+    }
     return 0;
 }
 '''
@@ -70,6 +80,13 @@ class SheetTest(unittest.TestCase):
 
     def test_scale_is_capped_by_the_tallest_panel(self):
         self.assertAlmostEqual(self.v['fit'], 0.92 / (10 * 0.115 + 0.06), delta=0.0001)
+
+    def test_every_panel_table_fits_the_sheet(self):
+        for key, ok in self.v.items():
+            if key.startswith('fit_'):
+                self.assertEqual(ok, 1, key)
+            if key.startswith('order_'):
+                self.assertEqual(ok, 1, key)
 
     def test_narrow_window_clamps_the_width(self):
         self.assertAlmostEqual(self.v['narrow.w'], 0.96 * 600, delta=0.5)

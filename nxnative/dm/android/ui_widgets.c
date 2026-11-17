@@ -157,7 +157,7 @@ void ui_primary_button(const ov_canvas *cv, const float r[4], const char *label,
     if (!enabled) { cv_rrect(cv, r[0] + 1, r[1] + 1, r[0] + r[2] - 1, r[1] + r[3] - 1, rad, UI_OFF); }
     else {
         cv_rrect(cv, r[0] + 1, r[1] + 1, r[0] + r[2] - 1, r[1] + r[3] - 1, rad, UI_ACCENT);
-        if (sel) ui_outline(cv, r[0] + 2, r[1] + 2, r[0] + r[2] - 2, r[1] + r[3] - 2, rad - 2, fmaxf(1, r[3] * 0.03f), UI_ON);
+        if (sel) cv_rring(cv, r[0] + 2, r[1] + 2, r[0] + r[2] - 2, r[1] + r[3] - 2, rad - 2, fmaxf(1.0f, r[3] * 0.04f), UI_ON);
     }
     int cap = cap_fitting(label, (int)lroundf(r[3] * 0.34f), r[2] * 0.86f);
     ui_text_draw(cv, r[0] + (r[2] - ui_text_w(label, cap, UI_TEXT_MEDIUM)) / 2, r[1] + r[3] / 2, label, cap, UI_TEXT_MEDIUM,

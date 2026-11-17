@@ -167,15 +167,13 @@ static inline int ov_menu_item(int tab, int row) {
     int item = row == 0 ? OVM_TAB : row == OVM_ROWS - 1 ? OVM_RESUME : row > 0 && row < OVM_ROWS - 1 ? OVM_TAB_ITEMS[tab & 1][row - 1] : -1;
     return item == OVM_AUDIO && !dm_menu_audio_available() ? -1 : item;
 }
-#define OV_MENU_ROW 0.115f   // row height, of the window's height
-#define OV_MENU_W 0.95f      // panel width, of the window's height
-#define OV_MENU_PAD 0.03f
 #define OV_OPACITY_MIN 20    // the gamepad's opacity, percent (the Opacity slider, settings.txt opacity=)
 #define OV_OPACITY_MAX 80
 // what the menu shows (-1 = closed): bit 0 the gamepad is on, bit 1 rumble is on, bit 2 docked, bit 3 the frame rate shown, bits 4..7 the highlighted row + 1
 // (0 = none), bit 8 the open tab, bits 9..15 the opacity in percent, bits 20..23 the last export's outcome (OVX_*), bits 24..27 a count of exports (its name
 // changes with each). Bit 16: the text entry's panel instead (its edit count below); bit 17: the layout editor (OVE_ST_* below); bit 18: the save picker (OVS_ST)
 int dm_menu_state(void);
+int dm_menu_state_external(void);   // the external display's copy: -1 while a screen it cannot show (the start screen, the browser) is open
 enum { OVX_IDLE, OVX_BUSY, OVX_DONE, OVX_NOSAVE, OVX_FAILED };   // Export save: the button; copying; the export's name; the game has not saved yet; failed
 int dm_save_note(char *out, int cap);   // front_android.c: the outcome (OVX_*) and the last export's name, or why it failed
 // The sheet is one rectangle for every panel (ui_sheet.h), cut into a 10-unit grid; the pause menu uses the first 8 rows of it, and the
@@ -183,15 +181,13 @@ int dm_save_note(char *out, int cap);   // front_android.c: the outcome (OVX_*) 
 // display have always called, so the geometry has exactly one source.
 static inline float ov_menu_scale(void) { return ov_sheet_scale(dm_overlay_scale()); }
 static inline void ov_menu_rect(float W, float H, float r[4]) { ov_sheet_rect(W, H, dm_overlay_scale(), r); }   // x, y, width, height in window pixels
-#define OV_MENU_TITLE 0.16f   // the band above the first row: the panel's title (gfx_vk_present.c ov_menu_panel)
-#define OV_MENU_ROWU 0.10f    // a menu row's height, in grid units: eight of them and the title band fit the sheet's ten
-static inline void ov_menu_rowrect(const float p[4], int row, float r[4]) {   // row's rectangle in the panel p
-    ov_sheet_span(p, (ov_span){OV_MENU_TITLE + row * OV_MENU_ROWU, OV_MENU_ROWU}, r);
+static inline void ov_menu_rowrect(const float p[4], int row, float r[4]) {   // row's rectangle in the panel p (ui_sheet.h's OV_MENU_*)
+    ov_sheet_span(p, (ov_span){OV_MENU_TITLE + row * OV_MENU_ROW, OV_MENU_ROW}, r);
 }
 static inline int ov_menu_row_at(float x, float y, float W, float H) {   // the row under (x, y): 0..OVM_ROWS-1, -1 the panel elsewhere, -2 outside it
     float r[4]; ov_menu_rect(W, H, r);
     if (x < r[0] || x >= r[0] + r[2] || y < r[1] || y >= r[1] + r[3]) return -2;
-    for (int i = 0; i < OVM_ROWS; i++) if (ov_sheet_span_at(r, (ov_span){OV_MENU_TITLE + i * OV_MENU_ROWU, OV_MENU_ROWU}, x, y)) return i;
+    for (int i = 0; i < OVM_ROWS; i++) if (ov_sheet_span_at(r, (ov_span){OV_MENU_TITLE + i * OV_MENU_ROW, OV_MENU_ROW}, x, y)) return i;
     return -1;
 }
 static inline int ov_menu_tab_at(float x, const float p[4]) { float r[4]; ov_menu_rowrect(p, 0, r); int t = (int)((x - r[0]) / (r[2] / OVM_TABS)); return t < 0 ? 0 : t >= OVM_TABS ? OVM_TABS - 1 : t; }
@@ -209,8 +205,7 @@ enum { START_GAME, START_ROMFS, START_SAVE, START_EXPORT, START_IMPORT, START_SK
 static const char *const START_LABELS[START_N] = {"Start game", "ROM data location", "Save folder", "Export save to folder", "Import save from folder", "Don't show this screen again", "Retry (RomFS not found)"};
 // The start screen's rows on the sheet's grid: a header, the status band, the primary action, the four path/save rows, the skip switch and
 // the controller hint. A touch or a controller reaches only the rows that name an action.
-enum { OVSK_HEADER, OVSK_STATUS, OVSK_PRIMARY, OVSK_ROMFS, OVSK_SAVE, OVSK_EXPORT, OVSK_IMPORT, OVSK_SKIP, OVSK_HINT, OVSK_N };
-static const ov_span OV_START_SPANS[OVSK_N] = {{0, 1.5f}, {1.5f, 1.0f}, {2.5f, 1.2f}, {3.7f, 1.2f}, {4.9f, 1.2f}, {6.1f, 1.0f}, {7.1f, 1.0f}, {8.1f, 1.0f}, {9.1f, 0.9f}};
+enum { OVSK_HEADER, OVSK_STATUS, OVSK_PRIMARY, OVSK_ROMFS, OVSK_SAVE, OVSK_EXPORT, OVSK_IMPORT, OVSK_SKIP, OVSK_HINT, OVSK_N };   // OV_START_SPANS: ui_sheet.h
 static inline int ov_start_action(int kind, int missing) {   // the action a row does, or -1 for a presentation row
     switch (kind) {
     case OVSK_PRIMARY: return missing ? START_RETRY : START_GAME;
@@ -236,14 +231,8 @@ static inline int ov_start_nav(int cur, int dir, int missing) {
 // The folder browser's rows on the sheet's grid: a title, the path, "up one folder", six entries (a page) and the action row. It serves the
 // start screen's four path rows: choosing a RomFS location, a save folder, an export folder or an import source.
 #define OV_BROW_UP 2        // the row above the entries: one folder up
-#define OV_BROW_FIRST 3
-#define OV_BROW_PER 6
-#define OV_BROW_ACTION (OV_BROW_FIRST + OV_BROW_PER)
-#define OV_BROW_ROWS (OV_BROW_ACTION + 1)
-enum { OVB_TITLE, OVB_CRUMB, OVB_UP, OVB_ENTRY, OVB_ACTION };
+enum { OVB_TITLE, OVB_CRUMB, OVB_UP, OVB_ENTRY, OVB_ACTION };   // OV_BROW_* and OV_BROW_SPANS: ui_sheet.h
 typedef struct { char left[220], right[48]; int style, sel, ok, dir; } ov_brow;
-static const ov_span OV_BROW_SPANS[OV_BROW_ROWS] = {{0, 1.0f}, {1.0f, 0.8f}, {1.8f, 1.0f}, {2.8f, 0.9f}, {3.7f, 0.9f}, {4.6f, 0.9f},
-                                                    {5.5f, 0.9f}, {6.4f, 0.9f}, {7.3f, 0.9f}, {8.2f, 1.2f}};
 int dm_browse_rows(ov_brow rows[OV_BROW_ROWS]);   // front_android.c: 0 when the browser is not open
 static inline void ov_brow_rowrect(const float p[4], int row, float r[4]) { ov_sheet_span(p, OV_BROW_SPANS[row], r); }
 static inline int ov_brow_row_at(float x, float y, float W, float H) {   // the row under (x, y), -1 the sheet elsewhere, -2 outside it

@@ -138,6 +138,18 @@ void dm_lan_android_start(ANativeActivity *act);   // lan_android.c: the Wi-Fi m
 void dm_haptics_android_start(ANativeActivity *act, int on); void dm_haptics_android_tap(void); void dm_haptics_android_device(int id); void dm_haptics_android_set(int on);
 void dm_haptics_suspend(unsigned reason, int suspended);
 __attribute__((weak)) void dm_overlay_redraw(void) {}   // the backend presents the last frame again (the pause menu changed while the game is held)
+typedef struct { void (*fn)(const char *); char arg[1200]; } path_task;
+static void *path_task_run(void *p) {   // a copy or an export can run for minutes: never on the input thread
+    path_task *t = p; t->fn(t->arg);
+    start_info_fill(); dm_overlay_redraw();
+    free(t); return NULL;
+}
+static void run_path_task(void (*fn)(const char *), const char *arg) {
+    path_task *t = malloc(sizeof *t); if (!t) { fn(arg); return; }
+    snprintf(t->arg, sizeof t->arg, "%s", arg); t->fn = fn;
+    pthread_t th; if (pthread_create(&th, NULL, path_task_run, t)) { fn(arg); free(t); } else pthread_detach(th);
+}
+
 
 // ---- holding the game: in the background and while the pause menu is open. Its clock reads wait (reason 1) and its audio goes to the silent sink ----
 static _Atomic int g_running, g_bg, g_menu;
@@ -514,7 +526,7 @@ static _Atomic int g_sp_on, g_sp_hi = -1, g_sp_ver;   // the save picker (below)
 enum { BF_ROMFS, BF_SAVE, BF_EXPORT, BF_IMPORT, BF_MODES };
 #define BROW_MAX 128
 static struct {
-    int mode, page, hi, ptr, n;
+    int mode, page, hi, ptr, n, confirm;
     char dir[600];
     struct { char name[200]; int dir, ok; } e[BROW_MAX];
 } g_brow;
@@ -530,6 +542,10 @@ int dm_menu_state(void) {
     if (atomic_load(&g_sp_on)) return OVS_ST | (atomic_load(&g_sp_hi) + 1) << 4 | (atomic_load(&g_sp_ver) & 255) << 20;
     return atomic_load(&g_set_overlay) | atomic_load(&g_set_rumble) << 1 | (dm_opmode() != 0) << 2 | atomic_load(&g_set_fps) << 3 | (atomic_load(&g_menu_hi) + 1) << 4 |
            atomic_load(&g_menu_tab) << 8 | atomic_load(&g_set_opacity) << 9 | atomic_load(&g_sv_st) << 20 | (atomic_load(&g_sv_n) & 15) << 24 | pad_labels() << 28;
+}
+int dm_menu_state_external(void) {   // the phone's mirrored menu: nothing while the start screen or the browser is open (they are the game screen's)
+    if (atomic_load(&g_start_screen) || atomic_load(&g_brow_on)) return -1;
+    return dm_menu_state();
 }
 int dm_overlay_fps(void) { return atomic_load(&g_set_fps) && !atomic_load(&g_menu); }   // gfx_vk_present.c draws the counter (not while the menu holds the game)
 static void menu_open(int hi) {
@@ -581,10 +597,18 @@ static void env_set(const char *key, const char *value) {   // a device fact in 
     FILE *f = fopen(env, "a"); if (f) { fprintf(f, "\n# the start screen's selection\n%s=%s\n", key, value); fclose(f); }
     setenv(key, value, 1);
 }
+static int romfs_target(const char *parent, char *dst, int cap) {   // where a RomFS chosen here lives: <parent>/RomFS, or parent itself when that is what was picked
+    size_t pl = strlen(parent);
+    if (pl > 5 && !strcmp(parent + pl - 5, "/RomFS")) { snprintf(dst, (size_t)cap, "%s", parent); return 0; }
+    snprintf(dst, (size_t)cap, "%s/RomFS", parent);
+    return 1;   // 1: the caller would have to copy one there
+}
+static int romfs_ready(const char *parent) {   // is there already a RomFS where this folder would put one
+    char dst[1200]; romfs_target(parent, dst, sizeof dst);
+    return romfs_check(dst, NULL, 0);
+}
 static void romfs_set_location(const char *parent) {   // the folder the browser chose: a RomFS already there is used as it is, else the current one is copied in
-    char dst[1024]; size_t pl = strlen(parent);
-    if (pl > 5 && !strcmp(parent + pl - 5, "/RomFS")) snprintf(dst, sizeof dst, "%s", parent);
-    else snprintf(dst, sizeof dst, "%s/RomFS", parent);
+    char dst[1024]; romfs_target(parent, dst, sizeof dst);
     if (romfs_check(dst, NULL, 0)) {   // a RomFS is already there: point the app at it, copy nothing
         env_set("DM_ROMFS_CONTAINER", "");
         env_set("DM_ROMFS", dst);
@@ -703,6 +727,8 @@ static void menu_key(uint64_t bit) {   // a controller key pressed while the men
 
 // ---- the start screen (overlay_layout.h START_*): the game starts from here, and the skip switch keeps it from showing again ----
 static void start_host(void);
+static void effective_romfs(char *out, int cap);
+static void effective_save(char *out, int cap);
 static void browse_open(int mode);
 static void browse_touch(AInputEvent *e, float W, float H);
 static void browse_key(uint64_t bit);
@@ -712,10 +738,10 @@ static void start_screen_do(int item) {
     if (item == START_SAVE) { browse_open(BF_SAVE); return; }
     if (item == START_EXPORT) { browse_open(BF_EXPORT); return; }
     if (item == START_IMPORT) { browse_open(BF_IMPORT); return; }
-    if (item == START_RETRY || atomic_load(&g_romfs_missing)) {   // the RomFS was missing (or Retry was pressed): check it again before starting
-        if (!romfs_readable(g_act, g_sdk)) { start_info_fill(); dm_overlay_redraw(); return; }
-        atomic_store(&g_romfs_missing, 0);
+    if (!romfs_readable(g_act, g_sdk)) {   // always, not only after a Retry: a card can leave between the screen opening and this press
+        start_info_fill(); dm_overlay_redraw(); return;
     }
+    atomic_store(&g_romfs_missing, 0);
     if (item == START_SKIP) { atomic_store(&g_start_screen, 0); settings_save(); }
     else atomic_store(&g_start_screen, 0);
     atomic_store(&g_start_from_menu, 0);
@@ -1465,8 +1491,7 @@ static int brow_list(void) {   // the folders in g_brow.dir and, for a RomFS, th
         if (!is_dir && !is_file) continue;
         int ok = is_file;
         if (is_dir) switch (g_brow.mode) {
-        case BF_ROMFS: { char sub[1200]; snprintf(sub, sizeof sub, "%s/RomFS", path);
-                         ok = romfs_check(sub, NULL, 0) || romfs_check(path, NULL, 0); break; }
+        case BF_ROMFS: ok = romfs_ready(path); break;
         case BF_SAVE: case BF_EXPORT: ok = dir_writable(path); break;
         case BF_IMPORT: ok = save_source_ok(path); break;
         }
@@ -1483,15 +1508,16 @@ static int brow_list(void) {   // the folders in g_brow.dir and, for a RomFS, th
 static void browse_go(const char *dir) {
     const char *d = dir && *dir ? dir : "/";
     snprintf(g_brow.dir, sizeof g_brow.dir, "%s", d);
-    g_brow.page = 0; g_brow.hi = OV_BROW_FIRST;
+    g_brow.page = 0; g_brow.hi = OV_BROW_ACTION; g_brow.confirm = 0;   // the folder itself is what the primary button acts on
     brow_list(); dm_overlay_redraw();
 }
 static void browse_open(int mode) {
     memset(&g_brow, 0, sizeof g_brow);
-    g_brow.mode = mode; g_brow.hi = OV_BROW_FIRST;
+    g_brow.mode = mode; g_brow.hi = OV_BROW_ACTION;
     const char *cur = NULL;
-    if (mode == BF_ROMFS) { const char *c = getenv("DM_ROMFS_CONTAINER"); cur = c && *c ? c : getenv("DM_ROMFS"); }
-    else if (mode == BF_SAVE) cur = g_save_folder[0] ? g_save_folder : getenv("DM_SAVE");
+    char eff[1200];
+    if (mode == BF_ROMFS) { effective_romfs(eff, sizeof eff); cur = eff; }
+    else if (mode == BF_SAVE) { effective_save(eff, sizeof eff); cur = eff; }
     char dir[600];
     if (cur && *cur) brow_dirname(cur, dir, sizeof dir); else snprintf(dir, sizeof dir, "/sdcard");
     snprintf(g_brow.dir, sizeof g_brow.dir, "%s", dir);
@@ -1516,24 +1542,29 @@ static int brow_sel(char *out, int cap, int *is_file) {   // the chosen entry's 
     snprintf(out, (size_t)cap, "%s", g_brow.dir);
     return 0;
 }
+static int browse_copies(void) {   // a RomFS copy is the one action that needs a second press
+    char path[1200]; int f = 0; brow_sel(path, sizeof path, &f);
+    return g_brow.mode == BF_ROMFS && !f && !romfs_ready(path);
+}
 static const char *browse_action_label(void) {   // the primary button says what it will do
     char path[1200]; int f = 0; brow_sel(path, sizeof path, &f);
-    switch (g_brow.mode) {
-    case BF_ROMFS: return f ? "Use this file" : romfs_check(path, NULL, 0) ? "Use this folder" : "Copy RomFS here";
-    case BF_SAVE: return "Use this folder";
-    case BF_EXPORT: return "Export here";
-    default: return "Import this";
-    }
+    if (g_brow.mode == BF_ROMFS) return f ? "Use this file" : !romfs_ready(path) ? (g_brow.confirm ? "Copy RomFS here? A again" : "Copy RomFS here") : "Use this folder";
+    if (g_brow.mode == BF_SAVE) return "Use this folder";
+    if (g_brow.mode == BF_EXPORT) return "Export here";
+    return "Import this";
 }
 static void browse_do(void) {   // the primary action on what is chosen
     char path[1200]; int f = 0; brow_sel(path, sizeof path, &f);
-    if (g_brow.mode == BF_ROMFS && f) { env_set("DM_ROMFS_CONTAINER", path); LOG("[browse] the RomFS is the container %s", path); }
-    else if (g_brow.mode == BF_ROMFS) romfs_set_location(path);
-    else if (g_brow.mode == BF_SAVE) save_set_folder(path);
-    else if (g_brow.mode == BF_EXPORT) save_export_to(path);
-    else save_import_from(path);
+    if (browse_copies() && !g_brow.confirm) {   // a RomFS copy says how much and waits for the second press
+        g_brow.confirm = 1; dm_overlay_redraw(); return;
+    }
     atomic_store(&g_brow_on, 0);
-    start_info_fill(); dm_overlay_redraw();
+    if (g_brow.mode == BF_ROMFS && f) { env_set("DM_ROMFS_CONTAINER", path); LOG("[browse] the RomFS is the container %s", path); start_info_fill(); }
+    else if (g_brow.mode == BF_ROMFS) run_path_task(romfs_set_location, path);   // a copy can be gigabytes: off the input thread
+    else if (g_brow.mode == BF_SAVE) run_path_task(save_set_folder, path);
+    else if (g_brow.mode == BF_EXPORT) run_path_task(save_export_to, path);
+    else run_path_task(save_import_from, path);
+    dm_overlay_redraw();
 }
 static void browse_enter(int row) {   // a tap or A on a row: a folder opens, a container file or the action row acts
     int k = row - OV_BROW_FIRST, i = g_brow.page * OV_BROW_PER + k;
@@ -1554,7 +1585,7 @@ static void browse_moved(int dir) {   // the highlighted row steps over the empt
         int k = hi - OV_BROW_FIRST;
         if (k >= 0 && k < OV_BROW_PER && k < g_brow.n) break;   // an entry that is there
     }
-    g_brow.hi = hi; dm_overlay_redraw();
+    g_brow.hi = hi; g_brow.confirm = 0; dm_overlay_redraw();
 }
 static void browse_touch(AInputEvent *e, float W, float H) {
     if ((AMotionEvent_getAction(e) & AMOTION_EVENT_ACTION_MASK) != AMOTION_EVENT_ACTION_UP) return;
@@ -1578,7 +1609,7 @@ static void browse_key(uint64_t bit) {
     else if (bit == DM_BTN_B || bit == DM_BTN_PLUS) browse_up();
     else if (bit == DM_BTN_LEFT || bit == DM_BTN_RIGHT) {   // pages, as the save picker's do
         int pages = (g_brow.n + OV_BROW_PER - 1) / OV_BROW_PER, p = g_brow.page + (bit == DM_BTN_RIGHT ? 1 : -1);
-        if (p >= 0 && p < pages) { g_brow.page = p; g_brow.hi = OV_BROW_FIRST; dm_overlay_redraw(); }
+        if (p >= 0 && p < pages) { g_brow.page = p; g_brow.hi = OV_BROW_ACTION; g_brow.confirm = 0; dm_overlay_redraw(); }
     }
 }
 int dm_browse_rows(ov_brow rows[OV_BROW_ROWS]) {
@@ -1602,6 +1633,14 @@ int dm_browse_rows(ov_brow rows[OV_BROW_ROWS]) {
     return 1;
 }
 
+static void effective_romfs(char *out, int cap) {   // what the host will actually read: the container first, as ANativeActivity_onCreate sets DM_ROMFS
+    const char *c = getenv("DM_ROMFS_CONTAINER"), *r = getenv("DM_ROMFS");
+    snprintf(out, (size_t)cap, "%s", c && *c ? c : r ? r : "");
+}
+static void effective_save(char *out, int cap) {
+    const char *s = g_save_folder[0] ? g_save_folder : getenv("DM_SAVE");
+    snprintf(out, (size_t)cap, "%s", s ? s : "");
+}
 static ov_start_info g_start_info;
 static pthread_mutex_t g_start_mu = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic int g_start_ver;
@@ -1615,11 +1654,10 @@ static void start_info_fill(void) {   // when the screen opens: the port's name 
             else if (!strncmp(line, "version=", 8)) snprintf(s.version, sizeof s.version, "%s", line + 8);
             line = end ? end + 1 : line + strlen(line);
         }
-    const char *r = getenv("DM_ROMFS"), *sv = getenv("DM_SAVE");
-    snprintf(s.romfs, sizeof s.romfs, "%s", r ? r : "");
-    snprintf(s.save, sizeof s.save, "%s", sv ? sv : "");
-    s.container = r && is_container_file(r);
-    s.romfs_ok = romfs_check(r, s.notice, sizeof s.notice);
+    effective_romfs(s.romfs, sizeof s.romfs);
+    effective_save(s.save, sizeof s.save);
+    s.container = s.romfs[0] && is_container_file(s.romfs);
+    s.romfs_ok = romfs_check(s.romfs, s.notice, sizeof s.notice);
     s.access_ok = romfs_access_ok();
     atomic_store(&g_romfs_missing, !s.romfs_ok);
     s.filled = 1;
