@@ -56,6 +56,7 @@ static void dm_overlay_redraw(void) {}
 static _Atomic int g_start_screen, g_start_hi, g_start_from_menu;
 static void start_touch(void *e, float W, float H) { (void)e; (void)W; (void)H; }
 static void start_key(uint64_t bit) { (void)bit; }
+static void start_info_fill(void) {}   // the start screen's content (not part of this slice)
 ''' + visible + hidden + hit + menu + r'''
 // Synthetic Android events. The production dispatch and touch handlers below consume them.
 enum { AINPUT_SOURCE_TOUCHSCREEN = 1, AINPUT_SOURCE_GAMEPAD = 2, AINPUT_SOURCE_JOYSTICK = 4 };
