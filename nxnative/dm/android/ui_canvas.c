@@ -2,6 +2,7 @@
 // Straight alpha, "over" blending; every shape is antialiased by its distance to the shape, so corners and discs stay smooth at any size.
 #include "ui_canvas.h"
 #include "pixel_font.h"
+#include "ui_text.h"
 
 void cv_blend(const ov_canvas *cv, int x, int y, const uint8_t c[4], float cov) {
     if (x < 0 || y < 0 || (uint32_t)x >= cv->w || (uint32_t)y >= cv->h || cov <= 0) return;
@@ -30,21 +31,17 @@ void cv_ring(const ov_canvas *cv, float cx, float cy, float r, float t, const ui
     }
 }
 
-static int pf_scale(int cap_px) {   // the font pack's integer scale nearest under a cap height
-    int s = cap_px / PF_CAP; return s < 1 ? 1 : s;
-}
-
-float cv_text_w(const char *s, int cap_px) { return (float)(pf_width(dm_overlay_font(), s) * pf_scale(cap_px)); }
+float cv_text_w(const char *s, int cap_px) { const uint8_t *f = dm_overlay_font(); ui_text_set_pack(f); return ui_text_w(s, cap_px, UI_TEXT_REGULAR); }
 
 typedef struct { const ov_canvas *cv; const uint8_t *c; } cv_ink;
 static void cv_text_plot(void *u, int x, int y) { const cv_ink *k = u; cv_blend(k->cv, x, y, k->c, 1); }
 
 void cv_text(const ov_canvas *cv, float x, float cy, const char *s, int cap_px, const uint8_t c[4]) {   // x: the left edge
-    int sc = pf_scale(cap_px); cv_ink k = {cv, c};
-    pf_draw(dm_overlay_font(), s, (int)(x + 0.5f), (int)(cy + PF_CAP * sc / 2.0f + 0.5f), sc, cv_text_plot, &k);
+    const uint8_t *f = dm_overlay_font(); ui_text_set_pack(f);
+    ui_text_draw(cv, x, cy, s, cap_px, UI_TEXT_REGULAR, c);
 }
 
 void cv_pf_text(const ov_canvas *cv, float x, float cy, const char *s, int scale, const uint8_t c[4]) {   // the pack at exactly this scale
-    cv_ink k = {cv, c};
+    cv_ink k = {cv, c}; ui_text_set_pack(dm_overlay_font());
     pf_draw(dm_overlay_font(), s, (int)(x + 0.5f), (int)(cy + PF_CAP * scale / 2.0f + 0.5f), scale, cv_text_plot, &k);
 }

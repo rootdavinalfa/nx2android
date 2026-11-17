@@ -11,6 +11,7 @@
 #include "dm_input.h"
 #include "overlay_layout.h"
 #include "pixel_font.h"
+#include "ui_text.h"
 #include "saves_android.h"
 #include <math.h>
 #include <time.h>
@@ -1375,6 +1376,11 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
     (void)saved; (void)saved_size;
     g_act = act;
     int sdk; { AConfiguration *cfg = AConfiguration_new(); AConfiguration_fromAssetManager(cfg, act->assetManager); g_dpi = AConfiguration_getDensity(cfg); sdk = AConfiguration_getSdkVersion(cfg); AConfiguration_delete(cfg); }
+    {   // the overlay's text: the device's own Roboto (ui_text.c), and the APK's pixel pack for what it lacks
+        static const char *const regular[] = {"/system/fonts/Roboto-Regular.ttf", "/system/fonts/RobotoStatic-Regular.ttf"};
+        static const char *const medium[] = {"/system/fonts/Roboto-Medium.ttf", "/system/fonts/RobotoStatic-Medium.ttf"};
+        if (!ui_text_open(regular, 2, medium, 2)) LOG("[RED] the UI font: no /system/fonts/Roboto*.ttf could be opened: the overlay draws with its pixel pack only");
+    }
     act->callbacks->onNativeWindowCreated = on_window_created; act->callbacks->onNativeWindowDestroyed = on_window_destroyed;
     act->callbacks->onInputQueueCreated = on_queue_created; act->callbacks->onInputQueueDestroyed = on_queue_destroyed;
     act->callbacks->onPause = on_pause; act->callbacks->onResume = on_resume; act->callbacks->onWindowFocusChanged = on_window_focus; act->callbacks->onDestroy = on_destroy;
