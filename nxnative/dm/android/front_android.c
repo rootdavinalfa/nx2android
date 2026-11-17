@@ -30,6 +30,7 @@
 #include <android/native_window_jni.h>
 #include <android/sensor.h>
 #include <errno.h>
+#include <dirent.h>
 #include <dlfcn.h>
 #include <jni.h>
 #include <pthread.h>
@@ -1362,6 +1363,19 @@ int romfs_check(const char *path, char *err, int cap) {   // 1 when the path is 
 }
 static _Atomic int g_access = -1;   // All files access (READ_EXTERNAL_STORAGE before Android 11): 1 granted, 0 not, -1 not known
 int romfs_access_ok(void) { return atomic_load(&g_access); }
+
+static int dir_writable(const char *path) { return path && *path && access(path, W_OK) == 0; }   // the browser's mark on a destination folder
+static int save_source_ok(const char *path) {   // a folder a save can be imported from: at least one regular file at its top, as save tools write them
+    if (!path || !*path) return 0;
+    DIR *d = opendir(path); if (!d) return 0;
+    struct dirent *e; int ok = 0;
+    while (!ok && (e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char c[1200]; struct stat st; snprintf(c, sizeof c, "%s/%s", path, e->d_name);
+        ok = !stat(c, &st) && S_ISREG(st.st_mode);
+    }
+    closedir(d); return ok;
+}
 
 static int access_probe(ANativeActivity *act, int sdk) {   // the JNI question the start asks: the start screen only reads its cached answer
     JNIEnv *E = act->env; jclass c; jmethodID m; int ok = -1;   // -1: not known
