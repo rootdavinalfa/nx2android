@@ -44,12 +44,12 @@ void cv_ring(const ov_canvas *cv, float cx, float cy, float r, float t, const ui
     }
 }
 
-float cv_text_w(const char *s, int cap_px) { const uint8_t *f = dm_overlay_font(); ui_text_set_pack(f); return ui_text_w(s, cap_px, UI_TEXT_REGULAR); }
+float cv_text_w_px(const char *s, int cap_px) { const uint8_t *f = dm_overlay_font(); ui_text_set_pack(f); return ui_text_w(s, cap_px, UI_TEXT_REGULAR); }
 
 typedef struct { const ov_canvas *cv; const uint8_t *c; } cv_ink;
 static void cv_text_plot(void *u, int x, int y) { const cv_ink *k = u; cv_blend(k->cv, x, y, k->c, 1); }
 
-void cv_text(const ov_canvas *cv, float x, float cy, const char *s, int cap_px, const uint8_t c[4]) {   // x: the left edge
+void cv_text_px(const ov_canvas *cv, float x, float cy, const char *s, int cap_px, const uint8_t c[4]) {   // x: the left edge
     const uint8_t *f = dm_overlay_font(); ui_text_set_pack(f);
     ui_text_draw(cv, x, cy, s, cap_px, UI_TEXT_REGULAR, c);
 }

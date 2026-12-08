@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
 # Android shader build: a game's Switch shaders (the package directory shader_split.py writes) → Vulkan SPIR-V + replay reflection, packed into one bundle.
 # The same translator as the Apple chain (dm/gfx/tools/dmsh_xlate_bin, Ryujinx's translator with TargetApi.Vulkan) and the same jobs as dmsh_build.py
-# (control section / code area / c1 split, the VertexA + VertexB merge, the profile's answer table), but no MSL: Vulkan takes the SPIR-V as it is.
+# (control section / code area / c1 split, the VertexA + VertexB merge, the profile's answer table), but no MSL: Vulkan receives SPIR-V with the existing parity offset and numeric passes.
 # Geometry shaders are translated as Vulkan geometry shaders (the Apple chain emulates them in compute kernels).
 #   DM_GAME=<id> shader_vk.py <package dir> <out bundle> [--jobs N] [--keys k1,k2] [--xlate <dmsh_xlate.dll>] [--capture <dir>] [--zstd <level>]
 # --capture: shaders whose code no game file holds, saved on the device by the Vulkan backend (gfx_vk_shader.c vk_shader_missing: <key>.bin = "DMSC", u32 control length, u32 code length,
 #   control section, code area), translated beside the package's; a file whose content does not hash to its name, or whose key the package has, is left out
 # Bundle (read by the Vulkan backend, dm/android/gfx_vk_shader.c): dmsv.py has the format and writes it. Each shader's SPIR-V and its binary reflection (refl_bin, below);
 #   version 2, the SPIR-V of each module zstd-compressed (--zstd, default dmsv.LEVEL; 0 or a Python without zstd: version 1, uncompressed).
-import argparse, collections, concurrent.futures as cf, hashlib, json, os, re, struct, subprocess, sys, tempfile
+import argparse, collections, concurrent.futures as cf, hashlib, json, os, re, struct, subprocess, sys, tempfile, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 TOOLS = HERE.parent.parent / 'gfx/tools'
 sys.path[:0] = [str(TOOLS), str(HERE)]
-import dmsh_facts, dmsh_chain, dmsv, shader_products   # noqa: E402  (DM_GAME picks the profile)
+import dmsh_facts, dmsh_chain, dmsv, shader_products, spv_half, spv_precise, spv_texture_offsets   # noqa: E402  (DM_GAME picks the profile)
+from forkpool import fork_map   # noqa: E402  (the pool without /dev/shm's semaphores, as on Android)
 from shader_split import glslc_stage   # the package reader also recognizes headerless compute code
 
 ap = argparse.ArgumentParser()
@@ -116,7 +117,7 @@ def job_for(key, stage, rec, w):   # dmsh_build.py job_for; transform feedback i
     elif code[:4] == bytes.fromhex('79563412'): code = code[0x100:]
     cp = os.path.join(w, key + '.bin'); open(cp, 'wb').write(code)
     xfb = xfb_layout(key, rec[ci:]) if stage in ('vs', 'gs') else None   # a geometry shader captures what it emits (Xenoblade Chronicles 3's particle update, 293ecebc0136519b)
-    j = {'key': key, 'stage': stage, 'code': cp, 'tex': {}, 'img': {}, 'attr': {}, 'fout': {}, 'c1': c1.hex(), 'debug': False, 'reduced': True, 'sb_align': SB_ALIGN, 'subgroup': SUBGROUP, 'gather_bias': GATHER_BIAS, 'gs_passthrough': False, 'draw_parameters': True, **({'xfb': xfb} if xfb else {})}
+    j = {'key': key, 'stage': stage, 'code': cp, 'tex': {}, 'img': {}, 'attr': {}, 'fout': {}, 'c1': c1.hex(), 'debug': False, 'reduced': True, 'sb_align': SB_ALIGN, 'subgroup': SUBGROUP, 'gather_bias': GATHER_BIAS, 'gs_passthrough': False, 'draw_parameters': True, 'viewport_mask': False, 'render_scale': False, **({'xfb': xfb} if xfb else {})}
     if stage == 'cs':   # Runtime captures have no facts-table row; their control section still declares the workgroup.
         x, y, z, shared = struct.unpack_from('<4I', rec, ci + 0x748)
         j.update(local=[x, y, z], shared=(shared + 15) // 16 * 16)
@@ -193,12 +194,14 @@ def spirv_bindings(spv):
 
 # Handle decoding: as dmsh_build.py decode_tex / decode_ubo_tex / reflect (names: <stage>_t<type>_cb<slot>_<handle>, <stage>_c<n>, <stage>_s<n>, <stage>_i…)
 TEX_BASE, IMG_BASE, IMG_SLOTS, SEPTEX_BASE, SEPTEX_SLOT0, SAMP_BASE = 0x20, 0x120, 8, 0x168, 128, 0x568
-SSBO = {'vs': 0x110, 'cs': 0x310, 'ps': 0x510}
+# NVN geometry c0 uses 0x410 + 16 * slot. NieR's IndexBuildIndependent GS reads
+# slots 0 and 2 there to write the later colour draws' indirect indices/counts.
+SSBO = {'vs': 0x110, 'gs': 0x410, 'cs': 0x310, 'ps': 0x510}
 def classify(stage, b, res):
     nm = b['name']; e = dict(b)
     # Dynamic pool arrays use driver c2 slot indices (as the Metal backend).
-    if GAME.get('android_dynamic_slots', 'off') == 'on' and b['type'] in ('image', 'sampler') and b['count'] == 32 and re.fullmatch(r'[a-z]+_[ts]\w*_cb0_40000000', nm):
-        e.update(kind='texd' if b['type'] == 'image' else 'sampd'); return e
+    if GAME.get('android_dynamic_slots', 'off') == 'on' and b['type'] in ('image', 'sampler', 'tbuf') and b['count'] == 32 and re.fullmatch(r'[a-z]+_[ts]\w*_cb0_40000000', nm):
+        e.update(kind='texd' if b['type'] in ('image', 'tbuf') else 'sampd'); return e
     m = re.fullmatch(r'[a-z]+_c(\d+)', nm)
     if m:
         n = int(m.group(1))
@@ -327,6 +330,29 @@ def remap_handles(spv, source, target, expected):
         raise ValueError('expected one assignment per packed handle')
     return struct.pack(f'<{len(out)}I', *out)
 
+# The words of an instruction that int_inputs does not count as uses of a value: opcode → (first, count), indexes into the words after the opcode word, count None for every word
+# from first on. They are literals (OpConstant values, OpExtInst's instruction number, OpCompositeExtract indices, image operands and memory access masks, OpSwitch case values,
+# merge control masks ...) and, in whole-instruction rows, ids of what no load gives (types, constants, labels). A literal that equals a load's id is not a use: counted, it kept
+# the input float (13 Sentinels: 7 of 376 vertex shaders). An opcode not here keeps every word, the old answer: a literal there that equals a load's id keeps the input float.
+# Layouts as the SPIR-V specification, opcode numbers as Spv.Generator/spirv.cs (the translator's)
+SPIRV_LITERALS = {
+    **dict.fromkeys((2, 3, 4, 5, 6, 7, 8, 10, 11, 14, 15, 16, 17, 317, 330, 331), (0, None)),   # debug info, extensions, memory model, entry points, execution modes, capabilities
+    **dict.fromkeys(range(19, 40), (0, None)), **dict.fromkeys(range(41, 53), (0, None)),       # types, constants and spec constants
+    54: (0, None), 59: (0, None),                                     # OpFunction (control mask), OpVariable (storage class)
+    61: (0, None), 65: (0, None),                                     # OpLoad, OpAccessChain: the input loads themselves
+    **dict.fromkeys((71, 72, 73, 74, 75, 332, 5632, 5633), (0, None)),   # decorations
+    12: (3, 1),                                                       # OpExtInst: result type, result, set, instruction number, operands
+    62: (2, None), 63: (2, None), 64: (3, None),                      # OpStore, OpCopyMemory(Sized): memory access mask and its literal / scope operands
+    68: (3, None),                                                    # OpArrayLength: member index
+    79: (4, None), 81: (3, None), 82: (4, None),                      # OpVectorShuffle components, OpCompositeExtract / OpCompositeInsert indices
+    # image operands mask (the ids after it are operands): after the coordinate, or after the coordinate and the dref / gather component; OpImageWrite after the texel
+    **dict.fromkeys((87, 88, 91, 92, 95, 98, 305, 306, 309, 310, 313, 320), (4, 1)),
+    **dict.fromkeys((89, 90, 93, 94, 96, 97, 307, 308, 311, 312, 314, 315), (5, 1)), 99: (3, 1),
+    246: (0, None), 247: (0, None),                                   # OpLoopMerge, OpSelectionMerge: labels and control masks
+    250: (3, None), 251: (1, None),                                   # OpBranchConditional weights; OpSwitch default, case values and labels
+    **dict.fromkeys((*range(264, 272), 342, *range(349, 365)), (3, 1)),   # group operation of OpGroup* / OpGroupNonUniform* reductions
+}
+
 def int_inputs(spv):
     """A vertex shader's inputs that it uses only as integers → {location: 'sint' / 'uint'} (dmsh_build.py int_inputs, the Mac chain's, from SPIR-V instead of MSL): every load of the input
     (whole, or one component through an access chain) is used only by OpBitcast. Maxwell does no type conversion reading vertex attribute registers: an integer format's bit pattern
@@ -349,8 +375,10 @@ def int_inputs(spv):
     for op, a in ins:
         if op == 61 and (a[2] in inputs or a[2] in chain): loads[a[1]] = a[2] if a[2] in inputs else chain[a[2]]   # OpLoad
     for op, a in ins:
-        if op in (5, 6, 61, 65, 71, 72): continue   # names, decorations, the loads and chains themselves
-        ops = a[2:] if op == 124 else a   # OpBitcast: result type, result, operand
+        if op == 124: ops = a[2:]   # OpBitcast: result type, result, operand
+        else:   # the id operands: every word but the instruction's literals (SPIRV_LITERALS; an opcode not there keeps every word)
+            first, count = SPIRV_LITERALS.get(op, (len(a), 0))
+            ops = a[:first] + (() if count is None else a[first + count:])
         for x in ops:
             if x not in loads: continue
             if op == 124:
@@ -359,7 +387,72 @@ def int_inputs(spv):
             else: other.add(loads[x])
     return {str(loc[v]): 'sint' if v in sint else 'uint' for v in uses if v not in other and v in loc}
 
+_FINAL_W = None   # a pool child's work folder (shader_products.output reads <w>/<key>.spv)
+
+def _final_init(w):
+    global _FINAL_W
+    _FINAL_W = w
+
+def _use_baseline(w, k, reason):
+    for suffix in ('.spv', '.res.json'):
+        os.replace(os.path.join(w, k + '.base' + suffix), os.path.join(w, k + suffix))
+    reason = ' '.join(reason.splitlines())
+    print(f'[RED] {k}: constant-buffer address optimization skipped ({reason}); using baseline vertex shader', flush=True)
+
+def _final_one(item):
+    """One shader's end of the build, in a pool child: the parity passes, the reflection and the bundle entry. The bundle
+    reads modules back from disk, so a module the lowering passes or a handle remap changed is written beside the
+    translator's own <w>/<key>.spv (not through the pool's pipe: the shaders are gigabytes together); the entry's small
+    parts come back. A shader that fails comes back with its reason, not as an exception: the parent lists it, as the
+    serial loop did"""
+    k, st, c1, key16, remap, local_hint, fail, berr, signature = item
+    def read_product(check_interface):
+        product = shader_products.output(_FINAL_W, k, STAGES[st])
+        if product is None: raise ValueError(berr or 'no output')
+        translated, res = product
+        if check_interface:
+            if res.get('constant_buffer_address') is not True:
+                raise ValueError('translator did not enable constant-buffer address optimization')
+            if shader_products.vertex_input_signature(translated) != signature:
+                raise ValueError('address optimization changed the baseline vertex input interface')
+        spv = spv_precise.lower(spv_half.lower(spv_texture_offsets.lower(translated)))
+        binds, local, io = spirv_bindings(spv)
+        shader_products.validate_bindings(binds, res)
+        return translated, res, spv, binds, local, io
+    try:
+        if fail: raise ValueError(fail)
+        try: translated, res, spv, binds, local, io = read_product(signature is not None)
+        except Exception as e:
+            if signature is None: raise
+            # Both products stay on disk: a failed optional optimization falls
+            # back inside this worker, through the same parity/reflection passes.
+            _use_baseline(_FINAL_W, k, str(e))
+            translated, res, spv, binds, local, io = read_product(False)
+        if remap: spv = remap_handles(spv, *remap)
+        cl = [classify(st, b, res) for b in binds]
+        # header words 2-4: a compute shader's local size; a vertex shader's input locations (all, signed int, unsigned int); a pixel shader's output locations
+        hdr3 = (local or local_hint or [1, 1, 1]) if st == 'cs' else io[1] if st == 'vs' else io[3] if st == 'ps' else [0, 0, 0]
+        path = os.path.join(_FINAL_W, k + '.spv')
+        if spv != translated:   # the translator's file stays as it wrote it; the bundle reads the adjusted one
+            path = os.path.join(_FINAL_W, k + '.bundle.spv')
+            with open(path + '.partial', 'wb') as f: f.write(spv)
+            os.replace(path + '.partial', path)
+        return key16, (st, k, cl, refl_bin(cl, c1, hdr3), path), None
+    except Exception as e:
+        return key16, None, str(e)
+
+def final_map(items, J, w):
+    """The per-shader end of the build over forked children (forkpool.py: Android has no /dev/shm for a pool's semaphores),
+    or in order where fork does not exist (Windows)"""
+    if J <= 1 or not hasattr(os, 'fork'):
+        _final_init(w)
+        return [_final_one(it) for it in items]
+    _final_init(w)
+    return fork_map(_final_one, items, J)
+
 def main():
+    # The progress lines are at most this many seconds apart: a translation of minutes is not a silence, a log of thousands of lines is no help either. The last one of a pass always goes out.
+    BEAT = 3.0
     handle_remaps = {}
     table = GAME.table('android_shader_handles.tsv')
     if table.exists():
@@ -392,6 +485,7 @@ def main():
         for t in (0, 1, 2, 4):
             vk_ = f'{k}_t{t}'; jobs[vk_] = {**jobs[k], 'key': vk_, 'gs_input': t}; c1s[vk_] = c1s[k]; stages[vk_] = 'gs'; gs_var[vk_] = gs_variant_key(int(k, 16), t)
     keys = keys + sorted(gs_var)
+    packs.clear()   # the shader records are in the jobs: the children fork without their gigabytes
     if not keys: raise ValueError('no shaders selected for export')
     if a.report and os.path.abspath(a.report) == os.path.abspath(a.out): raise ValueError('shader report must not overwrite the bundle')
     batch_errors, failures, rs = {}, {}, []
@@ -404,16 +498,36 @@ def main():
             return result, None
         except Exception as e:
             return result, str(e)
-    def translate(selected):
+    def translate(selected, step):
+        """Translate the shaders in batches, one translation process per batch. Each batch that finishes adds to the count and the progress lines say how far the pass has come:
+        a translation of minutes is not a silence. The step is the name of the pass (the porter shows it)"""
         chunks = [selected[i::a.jobs] for i in range(a.jobs) if selected[i::a.jobs]]
+        total, done, t0, last, ends = len(selected), 0, time.time(), 0.0, []
+        print(f'progress: {step}: 0/{total} shaders', flush=True)
         with cf.ThreadPoolExecutor(len(chunks)) as ex:
-            for ch, (result, error) in zip(chunks, ex.map(xl, chunks)):
+            futs = {ex.submit(xl, ch): ch for ch in chunks}
+            # as_completed, not map: a batch that finishes first is counted first, so the count follows the work and not the order of the batches
+            for i, fut in enumerate(cf.as_completed(futs), 1):
+                ch = futs[fut]
+                result, error = fut.result()
                 if result is not None: rs.append(result)
                 # A failed process may have written valid products before it stopped.
                 # Keep its diagnostic for keys with no output, and validate each product.
                 batch_errors.update(dict.fromkeys(ch, error))
+                done += len(ch)
+                now = time.time(); ends.append(now - t0)
+                if i == len(chunks) or now - last >= BEAT:
+                    last = now
+                    print(f'progress: {step}: {done}/{total} shaders ({i} of {len(chunks)} batches, {now - t0:.0f}s)', flush=True)
+        # The batches run at the same time, so the time a batch ends at is about the time it took: the slowest one says how long a batch of this size takes on this device.
+        print(f'{step}: {len(chunks)} batches, {time.time() - t0:.0f} s (the slowest batch {max(ends) if ends else 0:.0f} s)', flush=True)
+    # Establish the interface using exactly main's inference before address sharing.
+    # Inferring from optimized code can both lose old integer inputs and add new
+    # ones. Neither change belongs to an address-only optimization.
+    for k in keys:
+        if stages[k] == 'vs': jobs[k]['constant_buffer_address'] = False
     print(f'translating {len(keys)} shaders in {min(a.jobs, len(keys))} batches ...', flush=True)
-    translate(keys)
+    translate(keys, f'translating {len(keys):,} shaders')
     # second pass (as the Mac chain's dmsh_build.py finish): vertex shaders with inputs used only as integers, translated again with those inputs reported as uint (int_inputs)
     again = []
     for k in keys:
@@ -421,6 +535,8 @@ def main():
         try:
             product = shader_products.output(w, k, STAGES[stages[k]])
             if product is None: continue
+            if product[1].get('constant_buffer_address') is not False:
+                raise ValueError('translator did not disable constant-buffer address optimization')
             extra = {l: t for l, t in int_inputs(product[0]).items() if l not in jobs[k]['attr']}
             if extra:
                 jobs[k]['attr'].update(extra)
@@ -430,7 +546,70 @@ def main():
         except Exception as e: failures[k] = str(e)
     if again:
         print(f'translating {len(again)} vertex shaders again with their integer inputs ...', flush=True)
-        translate(again)
+        translate(again, f'translating {len(again):,} shaders again')
+    # android_fetch1d buffer (game profile, default off): the texture slots a shader reads with 1D integer fetches and the answer table gives no type for (res "fetch1d",
+    # translated as 2D rows) are translated again as texture buffers. Vulkan has no image over a buffer, so a texture buffer bound in such a slot read the dummy view.
+    # DRAGON QUEST XI S reads its skinning bone matrices so (Unreal's Buffer<float4>): every skinned character was invisible. A 1D texture bound in a slot answered so
+    # reads zeros and logs a red line on the device (gfx_vk_exec_descriptors.inc)
+    fetch1d = GAME.get('android_fetch1d', 'off')
+    if fetch1d not in ('off', 'buffer'): raise ValueError(f'android_fetch1d must be off or buffer: {fetch1d}')
+    if fetch1d == 'buffer':
+        again = []
+        for k in keys:
+            if k in failures: continue
+            try:
+                product = shader_products.output(w, k, STAGES[stages[k]])
+                if product is None: continue
+                slots = [s for s in product[1].get('fetch1d', ()) if str(s) not in jobs[k]['tex']]
+                if slots:
+                    jobs[k]['tex'] = {**jobs[k]['tex'], **{str(s): 'buffer' for s in slots}}
+                    for suffix in ('.spv', '.res.json'): os.unlink(os.path.join(w, k + suffix))
+                    again.append(k)
+            except Exception as e: failures[k] = str(e)
+        if again:
+            print(f'translating {len(again)} shaders again with their 1D integer fetch slots as texture buffers (android_fetch1d buffer) ...', flush=True)
+            translate(again, f'translating {len(again):,} shaders again (1D fetch slots)')
+    original_inputs, optimized, baselines = {}, [], set()
+    for k in keys:
+        if stages[k] != 'vs' or k in failures: continue
+        try:
+            product = shader_products.output(w, k, 0)
+            if product is None: continue
+            if product[1].get('constant_buffer_address') is not False:
+                raise ValueError('translator did not preserve the baseline vertex interface')
+            # Keep both validated baseline files: an optional optimization must
+            # never remove a shader that the original export could ship.
+            for suffix in ('.spv', '.res.json'):
+                os.replace(os.path.join(w, k + suffix), os.path.join(w, k + '.base' + suffix))
+            baselines.add(k)
+            original_inputs[k] = shader_products.vertex_input_signature(product[0])
+            jobs[k]['constant_buffer_address'] = True
+            # Freeze attr: never re-infer from optimized SPIR-V.
+            optimized.append(k)
+        except Exception as e:
+            if k in baselines: _use_baseline(w, k, str(e)); baselines.remove(k)
+            else: failures[k] = str(e)
+    if optimized:
+        print(f'optimizing {len(optimized)} vertex shaders with fixed baseline input types ...', flush=True)
+        translate(optimized, f'optimizing {len(optimized):,} vertex shaders')
+    # Standalone software GS passthrough needs only locations consumed by the bundle's fragment
+    # shaders. Forwarding 16 vec4s plus built-ins exceeds a 64-component geometry input limit.
+    # Guest reads used for culling remain tracked independently. XFB keeps the conservative path.
+    fragment_inputs = 0
+    for k in keys:
+        if stages[k] != 'ps' or k in failures: continue
+        try:
+            product = shader_products.output(w, k, STAGES[stages[k]])
+            if product is not None: fragment_inputs |= spirv_bindings(product[0])[2][1][0]
+        except Exception as e: failures[k] = str(e)
+    geometry = [k for k in keys if stages[k] == 'gs' and not jobs[k].get('xfb') and k not in failures]
+    for k in geometry:
+        jobs[k]['gs_passthrough_mask'] = fragment_inputs & 0xffff
+        for suffix in ('.spv', '.res.json'):
+            if os.path.exists(os.path.join(w, k + suffix)): os.unlink(os.path.join(w, k + suffix))
+    if geometry:
+        print(f'translating {len(geometry)} geometry shaders with fragment input mask {fragment_inputs:#x} ...', flush=True)
+        translate(geometry, f'translating {len(geometry):,} geometry shaders')
     errs = collections.Counter()
     for r in rs:
         for ln in r.stderr.splitlines():
@@ -438,29 +617,33 @@ def main():
     entries, fails, failed = [], collections.Counter(), []
     expected = [[f'{gs_var[k] if k in gs_var else int(k, 16):016x}', STAGES[stages[k]]] for k in keys]
     if len({k for k, _ in expected}) != len(expected): raise ValueError('shader keys collide with geometry variants')
-    for k in keys:
-        try:
-            if k in failures: raise ValueError(failures[k])
-            product = shader_products.output(w, k, STAGES[stages[k]])
-            if product is None: raise ValueError(batch_errors[k] or 'no output')
-            spv, res = product
-            binds, local, io = spirv_bindings(spv)
-            shader_products.validate_bindings(binds, res)
-            if k in handle_remaps:
-                spv = remap_handles(spv, *handle_remaps[k])
-            st = stages[k]
-            cl = [classify(st, b, res) for b in binds]
-            for e in cl: kinds_all[e['kind']] += 1
-            # header words 2-4: a compute shader's local size; a vertex shader's input locations (all, signed int, unsigned int); a pixel shader's output locations
-            hdr3 = (local or jobs[k].get('local') or [1, 1, 1]) if st == 'cs' else io[1] if st == 'vs' else io[3] if st == 'ps' else [0, 0, 0]
-            entries.append((gs_var[k] if k in gs_var else int(k, 16), STAGES.get(st, 0), spv, refl_bin(cl, c1s[k], hdr3)))
-        except Exception as e:
-            reason = str(e)
-            failed.append([f'{gs_var[k] if k in gs_var else int(k, 16):016x}', reason])
-            fails[reason] += 1
-            print(f'[RED] {failed[-1][0]}: {reason}', flush=True)
+    # The parity passes and the reflection are pure Python, per shader: over the whole set they cost minutes on a phone's
+    # cores, and they ran one at a time. The pool runs them on every core; an adjusted module reaches the bundle as
+    # <w>/<key>.bundle.spv beside the translator's own <w>/<key>.spv (not through the pool's pipe: the shaders are
+    # gigabytes together), and the entry's small parts come back.
+    items = [(k, stages[k], c1s[k], gs_var[k] if k in gs_var else int(k, 16), handle_remaps.get(k), jobs[k].get('local'),
+              failures.get(k), batch_errors.get(k), original_inputs.get(k)) for k in keys]
+    for key16, got, err in final_map(items, min(a.jobs, len(items)), w):
+        if err is not None:
+            failed.append([f'{key16:016x}', err])
+            fails[err] += 1
+            print(f'[RED] {failed[-1][0]}: {err}', flush=True)
+            continue
+        st, k, cl, refl, spv_path = got
+        for e in cl: kinds_all[e['kind']] += 1
+        entries.append((key16, STAGES.get(st, 0), Path(spv_path), refl))
+    # The validated modules are already on disk. Do not retain their aggregate
+    # SPIR-V or the source packs/jobs while dmsv compresses bounded batches.
+    packs.clear(); jobs.clear(); c1s.clear(); cap.clear()
     if a.zstd: print(f'compressing {len(entries)} shaders (zstd level {a.zstd}, {a.jobs} threads) ...', flush=True)
-    ver, raw, stored = dmsv.write(a.out, entries, level=a.zstd, jobs=a.jobs)
+    # The writer calls the callback one call at a time: the count only grows
+    cplast, t0 = [0.0], time.time()
+    def compressed(done, total):
+        now = time.time()
+        if done < total and now - cplast[0] < BEAT: return
+        cplast[0] = now
+        print(f'progress: compressing {total:,} shaders: {done}/{total} shaders ({now - t0:.0f}s)', flush=True)
+    ver, raw, stored = dmsv.write(a.out, entries, level=a.zstd, jobs=a.jobs, progress=compressed)
     if a.report:
         with open(a.report, 'w', encoding='utf-8') as f: json.dump(dict(schema=1, expected=expected, failed=failed), f)
     print(f'{len(entries)} of {len(keys)} shaders → {a.out} ({os.path.getsize(a.out) / 2**20:.1f} MB, version {ver}: SPIR-V {raw / 2**20:.1f} MB'

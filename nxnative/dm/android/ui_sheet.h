@@ -17,8 +17,6 @@ typedef struct { float at, h; } ov_span;   // a row: where it starts and how tal
 #define OV_ROW(n) ((n) * OV_SHEET_ROW)   // n rows, in the units a span uses
 
 // The screens' spans, all in units: a panel is one of these tables and nothing else. A test walks each table and fits it to the sheet.
-#define OV_MENU_TITLE OV_ROW(1.4f)   // the band above the pause menu's rows: its title
-#define OV_MENU_ROW OV_ROW(0.87f)    // a menu row: eight of them and the title band fit the ten
 static const ov_span OV_START_SPANS[9] = {   // the start screen: header, status, primary action, ROM data, save folder, export, import, skip, hint
     {OV_ROW(0), OV_ROW(1.5f)}, {OV_ROW(1.5f), OV_ROW(1.0f)}, {OV_ROW(2.5f), OV_ROW(1.2f)}, {OV_ROW(3.7f), OV_ROW(1.2f)}, {OV_ROW(4.9f), OV_ROW(1.2f)},
     {OV_ROW(6.1f), OV_ROW(1.0f)}, {OV_ROW(7.1f), OV_ROW(1.0f)}, {OV_ROW(8.1f), OV_ROW(1.0f)}, {OV_ROW(9.1f), OV_ROW(0.9f)}};

@@ -110,6 +110,19 @@ class Adb:
         out = self.shell('for p in ' + ' '.join(shlex.quote(x) for x in (a, b)) + '; do while [ ! -e "$p" ]; do p=$(dirname "$p"); done; stat -L -c %d "$p"; done', check=False).split()
         return len(out) == 2 and out[0] == out[1]
 
+    def sd_volume(self):
+        """The SD card's mount folder (/storage/<its id>), None when no portable volume is mounted. sm lists a mounted public volume as "public:179,1 mounted 0AEF-0B2F":
+        179 is the MMC block major (an SD card), so such a volume comes first; a USB drive on OTG (major 8) only when no SD card is mounted"""
+        vols = []
+        for ln in self.shell('sm list-volumes', check=False).splitlines():
+            p = ln.split()
+            if len(p) >= 3 and p[0].startswith('public:') and p[1] == 'mounted' and re.fullmatch(r'[A-Za-z0-9-]+', p[2]) and p[2] != 'null':
+                vols.append((not p[0].startswith('public:179,'), f'/storage/{p[2]}'))
+        return sorted(vols, key=lambda v: v[0])[0][1] if vols else None   # stable: the first listed of each kind
+
+    def is_dir(self, path):   # whether path is a folder on the device
+        return self.shell(f'[ -d {shlex.quote(path)} ] && echo yes; true', check=False).strip() == 'yes'
+
     def read_text(self, path):   # a small text file on the device, '' when it is not there
         return self.shell(f'cat {shlex.quote(path)} 2>/dev/null; true', check=False)
 
@@ -295,8 +308,13 @@ class Adb:
                 part, by = small[i:i + 32], {}
                 for r, p, s in part: by.setdefault(os.path.dirname(r), []).append(p)
                 for d, ps in by.items():
+                    dst = f'{remote}/{d}/' if d else f'{remote}/'
                     with short_paths(ps) as qs:
-                        self.run('push', '-Z', *qs, f'{remote}/{d}/' if d else f'{remote}/', timeout=max(self.timeout, 600))
+                        if all(q.isascii() for q in qs): self.run('push', '-Z', *qs, dst, timeout=max(self.timeout, 600))
+                        # adb.exe makes a pushed file's name in a device folder from its local path with a length off by that path's extra UTF-8 bytes, so a folder
+                        # named Pokémon cut one character off every name (issue #670: mods/main.fixups.ts; #74: six). A push to the full device name keeps it whole
+                        else:
+                            for p, q in zip(ps, qs): self.run('push', '-Z', q, dst + Path(p).name, timeout=max(self.timeout, 600))
                 done += sum(s for _, _, s in part)
                 if progress: progress(done, total, f'{len(part)} files')
         for rel, p, size in [(r, p, s) for r, p, s in todo if s > chunk]:

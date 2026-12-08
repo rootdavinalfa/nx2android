@@ -42,7 +42,7 @@ static int text_cap_for(float h) { int c = (int)lroundf(h * 0.42f); return c < 1
 
 float ui_chip_w(const char *label, float h) {
     int cap = text_cap_for(h);
-    return (label && *label ? cv_text_w(label, cap) : 0) + h * 1.5f;   // the mark, the label and the pads
+    return (label && *label ? ui_text_w(label, cap, UI_TEXT_REGULAR) : 0) + h * 1.5f;   // the mark, the label and the pads
 }
 
 void ui_chip(const ov_canvas *cv, float x, float cy, float h, const char *label, int state) {
@@ -51,7 +51,7 @@ void ui_chip(const ov_canvas *cv, float x, float cy, float h, const char *label,
     float mx = x + h * 0.62f;
     if (state == UI_OK) ui_icon(cv, UI_ICON_CHECK, mx, cy, h * 0.5f, UI_ACCENT);
     else if (state == UI_WARN) ui_icon(cv, UI_ICON_CROSS, mx, cy, h * 0.5f, UI_ERROR);
-    if (label && *label) cv_text(cv, mx + h * 0.34f, cy, label, text_cap_for(h), state == UI_OK ? UI_ON : UI_ON_VARIANT);
+    if (label && *label) ui_text_draw(cv, mx + h * 0.34f, cy, label, text_cap_for(h), UI_TEXT_REGULAR, state == UI_OK ? UI_ON : UI_ON_VARIANT);
 }
 
 static void triangle(const ov_canvas *cv, float cx, float cy, float s, const uint8_t c[4]) {   // a play mark, filled
@@ -109,20 +109,20 @@ void ui_icon(const ov_canvas *cv, int kind, float cx, float cy, float size, cons
 }
 
 static int cap_fitting(const char *s, int cap, float room) {   // the largest cap that fits, down to 1
-    while (cap > 1 && cv_text_w(s, cap) > room) cap--;
+    while (cap > 1 && ui_text_w(s, cap, UI_TEXT_REGULAR) > room) cap--;
     return cap;
 }
 
 static void draw_fit(const ov_canvas *cv, float x, float cy, const char *s, int cap, const uint8_t c[4], float room) {
     // a label that does not fit is cut and ends in "...", never drawn past its row (a grey blob over the next row)
     if (!s || room <= 0) return;
-    if (cv_text_w(s, cap) <= room) { cv_text(cv, x, cy, s, cap, c); return; }
+    if (ui_text_w(s, cap, UI_TEXT_REGULAR) <= room) { ui_text_draw(cv, x, cy, s, cap, UI_TEXT_REGULAR, c); return; }
     char buf[160]; size_t n = strlen(s); if (n >= sizeof buf - 4) n = sizeof buf - 4;
     memcpy(buf, s, n); buf[n] = 0;
-    while (n && cv_text_w(buf, cap) + cv_text_w("...", cap) > room) { do { n--; } while (n && ((uint8_t)buf[n] & 0xc0) == 0x80); buf[n] = 0; }
+    while (n && ui_text_w(buf, cap, UI_TEXT_REGULAR) + ui_text_w("...", cap, UI_TEXT_REGULAR) > room) { do { n--; } while (n && ((uint8_t)buf[n] & 0xc0) == 0x80); buf[n] = 0; }
     if (!n) return;
     memcpy(buf + n, "...", 4);
-    cv_text(cv, x, cy, buf, cap, c);
+    ui_text_draw(cv, x, cy, buf, cap, UI_TEXT_REGULAR, c);
 }
 
 static void row_trailing(const ov_canvas *cv, const float r[4], int trail, int on, const char *value) {
@@ -133,7 +133,7 @@ static void row_trailing(const ov_canvas *cv, const float r[4], int trail, int o
     else if (trail == UI_TRAIL_CROSS) ui_icon(cv, UI_ICON_CROSS, x1 - rh * 0.16f, cy, rh * 0.34f, UI_ERROR);
     else if (trail == UI_TRAIL_TEXT && value && *value) {
         int cap = cap_fitting(value, (int)lroundf(rh * 0.19f), rh * 1.6f);
-        cv_text(cv, x1 - cv_text_w(value, cap), cy, value, cap, UI_ON_VARIANT);
+        ui_text_draw(cv, x1 - ui_text_w(value, cap, UI_TEXT_REGULAR), cy, value, cap, UI_TEXT_REGULAR, UI_ON_VARIANT);
     }
 }
 
@@ -164,4 +164,4 @@ void ui_primary_button(const ov_canvas *cv, const float r[4], const char *label,
                  enabled ? UI_ON : UI_ON_VARIANT);
 }
 
-void ui_section_label(const ov_canvas *cv, float x, float cy, int cap_px, const char *s) { cv_text(cv, x, cy, s, cap_px, UI_ON_VARIANT); }
+void ui_section_label(const ov_canvas *cv, float x, float cy, int cap_px, const char *s) { ui_text_draw(cv, x, cy, s, cap_px, UI_TEXT_REGULAR, UI_ON_VARIANT); }

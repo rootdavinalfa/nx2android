@@ -7,6 +7,10 @@ import tempfile
 import unittest
 
 from porter.toolchain import find_ndk
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import csrc  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -25,7 +29,7 @@ class TextureTransfers(unittest.TestCase):
         headers = next(ndk.glob('toolchains/llvm/prebuilt/*/sysroot/usr/include'), None) if ndk else None
         if not headers:
             raise unittest.SkipTest('NDK Vulkan headers required')
-        exe = (ROOT / 'nxnative/dm/android/gfx_vk_exec.c').read_text(encoding='utf-8')
+        exe = csrc.unit((ROOT / 'nxnative/dm/android/gfx_vk_exec.c'))
         header = (ROOT / 'nxnative/dm/android/gfx_vk.h').read_text(encoding='utf-8')
         harness = (ROOT / 'tests/texture_transfers_harness.c').read_text(encoding='utf-8')
         types = between(header, 'typedef struct { VkFormat vk;', 'const vkfmt_t *vk_fmt')
@@ -42,6 +46,9 @@ class TextureTransfers(unittest.TestCase):
     def check_case(self, name):
         p = subprocess.run([str(self.program), name], capture_output=True, text=True, timeout=15)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_transfer_images_are_kept(self):
+        self.check_case('keep')
 
     def test_raw_copy_between_srgb_backings(self):
         self.check_case('copy')
@@ -66,3 +73,6 @@ class TextureTransfers(unittest.TestCase):
 
     def test_temporary_allocation_failures_skip_transfers(self):
         self.check_case('memory_failure')
+
+    def test_depth_stencil_copies_retain_logical_aspects(self):
+        self.check_case('depth_stencil')
